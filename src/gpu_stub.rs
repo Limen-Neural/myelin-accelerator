@@ -385,9 +385,206 @@ impl GpuAccelerator {
 
     pub fn lif_step_weighted_with_dynamics_async(
         &self,
-        _: crate::LifState<'_>,
-        _: crate::WeightedInput<'_>,
-        _: TemporalDynamics,
+        _: &mut GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<u32>,
+        _: &mut GpuBuffer<u32>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        dynamics.validate().map_err(GpuError::invalid_input)?;
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn lif_step_weighted_per_neuron(
+        &self,
+        _: &mut GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<u32>,
+        _: &mut GpuBuffer<u32>,
+        lif_reset: f32,
+        _: u32,
+    ) -> GpuResult<()> {
+        if !lif_reset.is_finite() {
+            return Err(GpuError::invalid_input(
+                "lif_step_weighted_per_neuron: lif_reset must be finite",
+            ));
+        }
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn lif_step_weighted_per_neuron_async(
+        &self,
+        _: &mut GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<u32>,
+        _: &mut GpuBuffer<u32>,
+        lif_reset: f32,
+        _: u32,
+    ) -> GpuResult<()> {
+        if !lif_reset.is_finite() {
+            return Err(GpuError::invalid_input(
+                "lif_step_weighted_per_neuron: lif_reset must be finite",
+            ));
+        }
+        Err(self.unavailable_error())
+    }
+
+    pub fn spike_rate(&self, _: &mut GpuBuffer<f32>, _: &GpuBuffer<f32>, _: f32) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn spike_rate_async(
+        &self,
+        _: &mut GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: f32,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn reset_membrane(&self, _: &mut GpuBuffer<f32>, _: f32) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn reset_membrane_async(&self, _: &mut GpuBuffer<f32>, _: f32) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn cosine_similarity_batched(
+        &self,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<f32>,
+        _: usize,
+        _: usize,
+        _: usize,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn cosine_similarity_batched_async(
+        &self,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<f32>,
+        _: usize,
+        _: usize,
+        _: usize,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn cosine_similarity_top_k(
+        &self,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<f32>,
+        _: &mut GpuBuffer<i32>,
+        _: usize,
+        _: usize,
+        _: usize,
+        _: usize,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn cosine_similarity_top_k_async(
+        &self,
+        _: &GpuBuffer<f32>,
+        _: &GpuBuffer<f32>,
+        _: &mut GpuBuffer<f32>,
+        _: &mut GpuBuffer<i32>,
+        _: usize,
+        _: usize,
+        _: usize,
+        _: usize,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn satsolver_init(
+        &self,
+        _: &mut GpuBuffer<u8>,
+        _: &mut GpuBuffer<i32>,
+        _: &GpuBuffer<i32>,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: u32,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn satsolver_init_async(
+        &self,
+        _: &mut GpuBuffer<u8>,
+        _: &mut GpuBuffer<i32>,
+        _: &GpuBuffer<i32>,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: u32,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn satsolver_step(
+        &self,
+        _: &mut GpuBuffer<u8>,
+        _: &mut GpuBuffer<i32>,
+        _: &GpuBuffer<i32>,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: u32,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn satsolver_step_async(
+        &self,
+        _: &mut GpuBuffer<u8>,
+        _: &mut GpuBuffer<i32>,
+        _: &GpuBuffer<i32>,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: u32,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn satsolver_check_solution(
+        &self,
+        _: &GpuBuffer<i32>,
+        _: &mut GpuBuffer<u8>,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn satsolver_check_solution_async(
+        &self,
+        _: &GpuBuffer<i32>,
+        _: &mut GpuBuffer<u8>,
     ) -> GpuResult<()> {
         Err(self.unavailable_error())
     }
