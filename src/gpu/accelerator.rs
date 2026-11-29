@@ -592,8 +592,9 @@ mod tests {
     }
 
     #[test]
-    fn empty_weighted_lif_preserves_cpu_fallback_reason() {
+    fn empty_weighted_lif_preserves_cpu_fallback_error() {
         let reason = FallbackReason::DriverRuntimeFailure;
+        let detail = "no device for fallback probe";
         let report = capability_report_for_failure(
             CapabilityFacts {
                 cuda_built: true,
@@ -603,7 +604,7 @@ mod tests {
                 kernels: KernelAvailability::compiled_unverified(),
             },
             reason,
-            "no device for fallback probe",
+            detail,
         );
         let acc = GpuAccelerator::cpu_fallback(report);
         // Empty allocations in cust do not require a CUDA context.
@@ -621,7 +622,29 @@ mod tests {
                 &mut spikes_out,
             )
             .unwrap_err();
-        assert!(matches!(error, GpuError::Unavailable { reason: actual, .. } if actual == reason));
+        let sync_error = acc
+            .lif_step_weighted(
+                &mut membrane,
+                &no_weights,
+                &no_inputs,
+                &mut refractory,
+                &mut spikes_out,
+            )
+            .unwrap_err();
+        // Both public entry points must return the recorded fallback, even
+        // when the synchronous wrapper also attempts to synchronize.
+        for error in [error, sync_error] {
+            match error {
+                GpuError::Unavailable {
+                    reason: actual,
+                    detail: actual_detail,
+                } => {
+                    assert_eq!(actual, reason);
+                    assert_eq!(actual_detail, detail);
+                }
+                other => panic!("expected the recorded fallback, got {other:?}"),
+            }
+        }
     }
 
     #[test]
