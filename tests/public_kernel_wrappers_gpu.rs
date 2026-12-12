@@ -300,11 +300,11 @@ fn cosine_batched_spans_cuda_grid_y_limit() {
 #[ignore] // requires GPU + driver >= 570
 fn walksat_public_wrappers_produce_valid_states() {
     for enqueue in [false, true] {
-        check_satsolver_init(enqueue);
+        check_walksat(enqueue);
     }
 }
 
-fn check_satsolver_init(enqueue: bool) {
+fn check_walksat(enqueue: bool) {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let (walkers, vars, width) = (4usize, 3usize, 2usize);
     let clauses_host = [0i32, 2, 1, 4, 3, 5];
@@ -358,6 +358,16 @@ fn check_satsolver_init(enqueue: bool) {
         unsat_scores(&assignment_host, &clauses_host, vars, width)
     );
 
+    check_solution_flags(&acc, enqueue, &scores, walkers);
+}
+
+fn check_solution_flags(
+    acc: &GpuAccelerator,
+    enqueue: bool,
+    scores: &GpuBuffer<i32>,
+    walkers: usize,
+) {
+    let scores_host = scores.to_vec().unwrap();
     const SENTINEL: u8 = 2;
     let mut solved = GpuBuffer::from_slice(&vec![SENTINEL; walkers + 2]).unwrap();
     assert_eq!(scores_host[walkers], 0, "spare score is not a solution");
@@ -366,7 +376,7 @@ fn check_satsolver_init(enqueue: bool) {
         enqueue,
         satsolver_check_solution,
         satsolver_check_solution_async,
-        &scores,
+        scores,
         &mut solved,
         0
     )
@@ -377,7 +387,7 @@ fn check_satsolver_init(enqueue: bool) {
         enqueue,
         satsolver_check_solution,
         satsolver_check_solution_async,
-        &scores,
+        scores,
         &mut solved,
         walkers as i32
     )
@@ -390,7 +400,7 @@ fn check_satsolver_init(enqueue: bool) {
     assert_eq!(&solved_host[..walkers], expected);
     assert_eq!(&solved_host[walkers..], &[SENTINEL; 2]);
     assert!(matches!(
-        acc.satsolver_check_solution_async(&scores, &mut solved, (walkers + 2) as i32),
+        acc.satsolver_check_solution_async(scores, &mut solved, (walkers + 2) as i32),
         Err(GpuError::InvalidInput(_))
     ));
 }
