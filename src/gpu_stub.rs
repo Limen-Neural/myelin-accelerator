@@ -409,6 +409,47 @@ impl GpuAccelerator {
         &GpuBuffer<i32>, &mut GpuBuffer<u8>, i32
     );
 
+    pub fn lif_step_with_dynamics(
+        &self,
+        state: crate::LifState<'_>,
+        input: &GpuBuffer<f32>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        self.lif_step_with_dynamics_async(state, input, dynamics)
+    }
+
+    pub fn lif_step_with_dynamics_async(
+        &self,
+        _: crate::LifState<'_>,
+        _: &GpuBuffer<f32>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        self.unavailable_with_dynamics(dynamics)
+    }
+
+    pub fn lif_step_weighted_with_dynamics(
+        &self,
+        state: crate::LifState<'_>,
+        input: crate::WeightedInput<'_>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        self.lif_step_weighted_with_dynamics_async(state, input, dynamics)
+    }
+
+    pub fn lif_step_weighted_with_dynamics_async(
+        &self,
+        _: crate::LifState<'_>,
+        _: crate::WeightedInput<'_>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        self.unavailable_with_dynamics(dynamics)
+    }
+
+    fn unavailable_with_dynamics(&self, dynamics: TemporalDynamics) -> GpuResult<()> {
+        dynamics.validate().map_err(GpuError::invalid_input)?;
+        Err(self.unavailable_error())
+    }
+
     pub fn ensure_temporal_state(&mut self, _: usize, _: usize) -> GpuResult<()> {
         Err(GpuError::NoGpu)
     }

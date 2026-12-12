@@ -174,3 +174,37 @@ fn walksat_async_fails_without_writes() {
     assert_eq!(scores.to_vec().unwrap(), [7]);
     assert_eq!(solved.to_vec().unwrap(), [2]);
 }
+
+#[test]
+fn configurable_lif_validates_dynamics_before_reporting_fallback() {
+    use myelin_accelerator::gif::TemporalDynamics;
+    let acc = GpuAccelerator::new();
+    let input = GpuBuffer::alloc(0).unwrap();
+    let mut membrane = GpuBuffer::alloc(0).unwrap();
+    let mut refractory = GpuBuffer::alloc(0).unwrap();
+    let mut spikes_out = GpuBuffer::alloc(0).unwrap();
+    let dynamics = TemporalDynamics {
+        lif_decay: f32::NAN,
+        ..TemporalDynamics::default()
+    };
+    for weighted in [false, true] {
+        let state = LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes_out,
+        };
+        let result = if weighted {
+            acc.lif_step_weighted_with_dynamics(
+                state,
+                WeightedInput {
+                    weights: &input,
+                    input_spikes: &input,
+                },
+                dynamics,
+            )
+        } else {
+            acc.lif_step_with_dynamics(state, &input, dynamics)
+        };
+        assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+    }
+}
