@@ -25,33 +25,27 @@ fn lif_wrappers_fail_closed() {
     let input_spikes = GpuBuffer::<f32>::alloc(2).unwrap();
     let mut refractory = GpuBuffer::<u32>::alloc(2).unwrap();
     let mut spikes_out = GpuBuffer::<u32>::alloc(2).unwrap();
-    assert!(
-        acc.lif_step(
-            LifState {
-                membrane: &mut membrane,
-                refractory: &mut refractory,
-                spikes_out: &mut spikes_out
-            },
-            &input_current
-        )
-        .is_err()
-    );
-    assert!(
-        acc.lif_step_weighted(
-            LifState {
-                membrane: &mut membrane,
-                refractory: &mut refractory,
-                spikes_out: &mut spikes_out
-            },
-            WeightedInput {
-                weights: &weights,
-                input_spikes: &input_spikes
-            }
-        )
-        .is_err()
-    );
-    assert!(acc.spike_rate(&mut membrane, &input_spikes, 0.95).is_err());
-    assert!(acc.reset_membrane(&mut membrane, 0.0).is_err());
+    unavailable(acc.lif_step(
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes_out,
+        },
+        &input_current,
+    ));
+    unavailable(acc.lif_step_weighted(
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes_out,
+        },
+        WeightedInput {
+            weights: &weights,
+            input_spikes: &input_spikes,
+        },
+    ));
+    unavailable(acc.spike_rate(&mut membrane, &input_spikes, 0.95));
+    unavailable(acc.reset_membrane(&mut membrane, 0.0));
 }
 
 #[test]
@@ -61,36 +55,30 @@ fn cosine_wrappers_fail_closed() {
     let keys = GpuBuffer::<f32>::alloc(4).unwrap();
     let mut scores_matrix = GpuBuffer::<f32>::alloc(4).unwrap();
     let mut indices = GpuBuffer::<i32>::alloc(2).unwrap();
-    assert!(
-        acc.cosine_similarity_batched(
-            CosineBatch {
-                queries: &queries,
-                keys: &keys,
-                n_queries: 2,
-                n_keys: 2,
-                dim: 2
-            },
-            &mut scores_matrix
-        )
-        .is_err()
-    );
-    assert!(
-        acc.cosine_similarity_top_k(
-            CosineBatch {
-                queries: &queries,
-                keys: &keys,
-                n_queries: 2,
-                n_keys: 2,
-                dim: 2
-            },
-            &mut scores_matrix,
-            TopKSelection {
-                indices: &mut indices,
-                count: 1
-            }
-        )
-        .is_err()
-    );
+    unavailable(acc.cosine_similarity_batched(
+        CosineBatch {
+            queries: &queries,
+            keys: &keys,
+            n_queries: 2,
+            n_keys: 2,
+            dim: 2,
+        },
+        &mut scores_matrix,
+    ));
+    unavailable(acc.cosine_similarity_top_k(
+        CosineBatch {
+            queries: &queries,
+            keys: &keys,
+            n_queries: 2,
+            n_keys: 2,
+            dim: 2,
+        },
+        &mut scores_matrix,
+        TopKSelection {
+            indices: &mut indices,
+            count: 1,
+        },
+    ));
 }
 
 #[test]
@@ -100,18 +88,9 @@ fn walksat_wrappers_fail_closed() {
     let mut sat_scores = GpuBuffer::<i32>::alloc(1).unwrap();
     let clauses = GpuBuffer::<i32>::alloc(3).unwrap();
     let mut solved = GpuBuffer::<u8>::alloc(1).unwrap();
-    assert!(
-        acc.satsolver_init(&mut assignment, &mut sat_scores, &clauses, 1, 2, 1, 3, 7)
-            .is_err()
-    );
-    assert!(
-        acc.satsolver_step(&mut assignment, &mut sat_scores, &clauses, 1, 2, 1, 3, 8)
-            .is_err()
-    );
-    assert!(
-        acc.satsolver_check_solution(&sat_scores, &mut solved, 1)
-            .is_err()
-    );
+    unavailable(acc.satsolver_init(&mut assignment, &mut sat_scores, &clauses, 1, 2, 1, 3, 7));
+    unavailable(acc.satsolver_step(&mut assignment, &mut sat_scores, &clauses, 1, 2, 1, 3, 8));
+    unavailable(acc.satsolver_check_solution(&sat_scores, &mut solved, 1));
 }
 
 #[test]
