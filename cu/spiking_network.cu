@@ -27,21 +27,6 @@
 
 #include "common.cuh"
 
-// ── LIF model constants ───────────────────────────────────────────
-#define LIF_DECAY        0.85f   // membrane decay per tick (1 - dt/tau_m)
-#define LIF_THRESHOLD    1.0f    // normalised firing threshold
-#define LIF_RESET        0.0f    // reset potential after spike
-#define LIF_REFRACT_TICK 2       // integer ticks of absolute refractory period
-
-// ── GIF model constants ──
-#define GIF_LEAK             0.92f
-#define GIF_DRIVE_SCALE      0.75f
-#define GIF_THRESHOLD_BASE   0.65f
-#define GIF_ADAPTATION_SCALE 0.22f
-#define GIF_ADAPTATION_DECAY 0.94f
-#define GIF_RESET_RATIO      0.35f
-#define GIF_ADAPTATION_TERM  0.05f
-
 // ── STDP constants (match stdp.rs) ───────────────────────────────
 #define STDP_A_PLUS   0.01f
 #define STDP_A_MINUS  0.012f

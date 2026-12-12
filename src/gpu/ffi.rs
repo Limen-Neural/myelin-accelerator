@@ -79,6 +79,7 @@ pub fn launch_gif_step_weighted_f16(launch: GifF16Launch<'_>) -> GpuResult<()> {
         n_inputs,
         dynamics,
     } = launch;
+    dynamics.validate().map_err(GpuError::invalid_input)?;
     let code = unsafe {
         myelin_launch_gif_step_weighted_f16(
             stream.as_inner().cast::<c_void>(),

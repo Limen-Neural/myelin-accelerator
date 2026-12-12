@@ -197,13 +197,13 @@ These are the **ergonomic** wrappers currently implemented:
 
 - Lifecycle: `new` (PreferGpu), `require_gpu` / `with_policy`, `is_ready` (context+stream), `kernels_ready`, `capabilities`, `selected_backend`, `fallback`, `kernels` (returns `ModuleLoadFailed` rather than `NoGpu` when a context exists but fatbin/PTX did not load), `synchronize`
 - SAT: `satsolver_init` / `_async`, `satsolver_step` / `_async`, `satsolver_check_solution` / `_async`, `satsolver_extract` / `_async`, `satsolver_aux_reduce_best` / `_async`
-- Spiking: `poisson_encode` / `_async`, `lif_step` / `_async`, `lif_step_weighted` / `_async`, `spike_rate` / `_async`, `reset_membrane` / `_async`
+- Spiking: `poisson_encode` / `_async`, `lif_step` / `_async`, `lif_step_weighted` / `_async`, `lif_step_with_dynamics` / `_async`, `lif_step_weighted_with_dynamics` / `_async`, `spike_rate` / `_async`, `reset_membrane` / `_async`
 - Cosine similarity: `cosine_similarity_batched` / `_async`, `cosine_similarity_top_k` / `_async`
 - Plasticity: `stdp_update` / `_async` (weight and trace kernels in stream order)
 - Ternary quant matmul: `ternary_gemv` / `_async`, `ternary_gemm` / `_async` (see [TERNARY.md](TERNARY.md))
 - Routing and selection: `routing_softmax`, `routing_top_k`, `routing_entropy_reduce`, `adjusted_argmax`, `adjusted_argmax_single_block`, `fused_routing_select`, each with `_async` (see [ROUTING.md](ROUTING.md))
 
-- GIF temporal (device kernels under `cuda`; stub fail-closed without it): `ensure_temporal_state(neuron_count, n_inputs)`, `gif_step_weighted_tick`, `reset_temporal_state`, `load_synapse_weights`, `load_synapse_weights_named`, `load_synapse_weights_f16_registered`, `synapse_signature`, `temporal_spikes_to_vec`, `temporal_membrane_to_vec`, `temporal_adaptation_to_vec`, `upload_temporal_input_spikes`, `upload_temporal_input_current`
+- GIF temporal (device kernels under `cuda`; stub fail-closed without it): `ensure_temporal_state(neuron_count, n_inputs)`, `ensure_temporal_state_with_dynamics`, `set_temporal_dynamics`, `temporal_dynamics`, `gif_step_weighted_tick`, `reset_temporal_state`, `load_synapse_weights`, `load_synapse_weights_named`, `load_synapse_weights_f16_registered`, `synapse_signature`, `temporal_spikes_to_vec`, `temporal_membrane_to_vec`, `temporal_adaptation_to_vec`, `upload_temporal_input_spikes`, `upload_temporal_input_current`
 
 Scalar CPU oracles for the Poisson, ternary, cosine, and default-dynamics LIF
 wrappers live in `src/oracle.rs`. `TemporalDynamics` carries validated,

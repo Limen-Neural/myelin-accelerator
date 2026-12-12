@@ -81,6 +81,12 @@ fn gif_step_weighted_tick_matches_host_ref() {
 #[test]
 #[ignore] // requires GPU + driver ≥ 570
 fn gif_step_weighted_tick_matches_custom_host_dynamics() {
+    for f16_weights in [false, true] {
+        check_custom_dynamics(f16_weights);
+    }
+}
+
+fn check_custom_dynamics(f16_weights: bool) {
     let mut acc = GpuAccelerator::new();
     assert!(
         acc.is_ready(),
@@ -106,69 +112,61 @@ fn gif_step_weighted_tick_matches_custom_host_dynamics() {
     assert_eq!(acc.temporal_dynamics(), dynamics);
 
     let weights: Vec<f32> = (0..n_neurons * n_inputs)
-        .map(|i| if i % 9 == 0 { 0.75 } else { 0.05 })
+        .map(|i| if i % 9 == 0 { 0.75 } else { 0.0625 })
         .collect();
     let input: Vec<f32> = (0..n_inputs)
         .map(|i| if i % 2 == 0 { 1.0 } else { 0.0 })
         .collect();
     let input_current: Vec<f32> = (0..n_neurons).map(|i| i as f32 * 0.005).collect();
-    let mut membrane = vec![0.1f32; n_neurons];
-    let mut adaptation = vec![0.02f32; n_neurons];
-    let mut refractory = vec![0u32; n_neurons];
-    let mut spikes = vec![0u32; n_neurons];
-    gif_step_weighted_with_dynamics(
-        &mut GifNeuronState {
-            membrane: &mut membrane,
-            adaptation: &mut adaptation,
-            refractory: &mut refractory,
-            spikes_out: &mut spikes,
-        },
-        &GifStepInputs {
-            weights: &weights,
-            input_spikes: &input,
-            input_current: &input_current,
-        },
-        &dynamics,
-    );
-
-    // The resident GPU state starts zeroed, so upload the same initial state by
-    // using a zeroed host reference instead of the nonzero one above.
     let mut zero_membrane = vec![0.0f32; n_neurons];
     let mut zero_adaptation = vec![0.0f32; n_neurons];
     let mut zero_refractory = vec![0u32; n_neurons];
     let mut zero_spikes = vec![0u32; n_neurons];
-    gif_step_weighted_with_dynamics(
-        &mut GifNeuronState {
-            membrane: &mut zero_membrane,
-            adaptation: &mut zero_adaptation,
-            refractory: &mut zero_refractory,
-            spikes_out: &mut zero_spikes,
-        },
-        &GifStepInputs {
-            weights: &weights,
-            input_spikes: &input,
-            input_current: &input_current,
-        },
-        &dynamics,
-    );
-
-    acc.load_synapse_weights_named("gif-custom-parity", &weights)
-        .expect("weights");
+    if f16_weights {
+        // Exact binary16 encodings of the two weights in this fixture.
+        let bits: Vec<_> = weights
+            .iter()
+            .map(|&w| if w == 0.75 { 0x3a00 } else { 0x2c00 })
+            .collect();
+        acc.load_synapse_weights_f16_registered("gif-custom-parity", &bits)
+            .unwrap();
+    } else {
+        acc.load_synapse_weights_named("gif-custom-parity", &weights)
+            .unwrap();
+    }
     acc.upload_temporal_input_spikes(&input).expect("inputs");
     acc.upload_temporal_input_current(&input_current)
         .expect("input current");
-    acc.gif_step_weighted_tick(n_neurons).expect("gif tick");
+    for _ in 0..3 {
+        gif_step_weighted_with_dynamics(
+            &mut GifNeuronState {
+                membrane: &mut zero_membrane,
+                adaptation: &mut zero_adaptation,
+                refractory: &mut zero_refractory,
+                spikes_out: &mut zero_spikes,
+            },
+            &GifStepInputs {
+                weights: &weights,
+                input_spikes: &input,
+                input_current: &input_current,
+            },
+            &dynamics,
+        )
+        .unwrap();
 
-    assert_eq!(
-        acc.temporal_spikes_to_vec(n_neurons).expect("spikes"),
-        zero_spikes
-    );
-    let got_mem = acc.temporal_membrane_to_vec(n_neurons).expect("membrane");
-    let got_adp = acc
-        .temporal_adaptation_to_vec(n_neurons)
-        .expect("adaptation");
-    for i in 0..n_neurons {
-        assert!((got_mem[i] - zero_membrane[i]).abs() < 1e-4);
-        assert!((got_adp[i] - zero_adaptation[i]).abs() < 1e-4);
+        acc.gif_step_weighted_tick(n_neurons).expect("gif tick");
+
+        assert_eq!(
+            acc.temporal_spikes_to_vec(n_neurons).expect("spikes"),
+            zero_spikes
+        );
+        let got_mem = acc.temporal_membrane_to_vec(n_neurons).expect("membrane");
+        let got_adp = acc
+            .temporal_adaptation_to_vec(n_neurons)
+            .expect("adaptation");
+        for i in 0..n_neurons {
+            assert!((got_mem[i] - zero_membrane[i]).abs() < 1e-4);
+            assert!((got_adp[i] - zero_adaptation[i]).abs() < 1e-4);
+        }
     }
 }

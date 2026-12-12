@@ -82,24 +82,23 @@ impl TemporalDynamics {
             ("gif_reset_ratio", self.gif_reset_ratio),
             ("gif_adaptation_term", self.gif_adaptation_term),
         ];
-        for (name, value) in finite {
-            if !value.is_finite() {
-                return Err(format!(
-                    "temporal dynamics field {name} must be finite, got {value}"
-                ));
-            }
+        if let Some((name, value)) = finite.into_iter().find(|(_, v)| !v.is_finite()) {
+            return Err(format!(
+                "temporal dynamics field {name} must be finite, got {value}"
+            ));
         }
-        for (name, value) in [
+        if let Some((name, value)) = [
             ("lif_decay", self.lif_decay),
             ("gif_leak", self.gif_leak),
             ("gif_adaptation_decay", self.gif_adaptation_decay),
             ("gif_reset_ratio", self.gif_reset_ratio),
-        ] {
-            if !(0.0..=1.0).contains(&value) {
-                return Err(format!(
-                    "temporal dynamics field {name} must be in [0, 1], got {value}"
-                ));
-            }
+        ]
+        .into_iter()
+        .find(|(_, v)| !(0.0..=1.0).contains(v))
+        {
+            return Err(format!(
+                "temporal dynamics field {name} must be in [0, 1], got {value}"
+            ));
         }
         Ok(())
     }
@@ -141,7 +140,8 @@ pub struct GifStepInputs<'a> {
 /// `n_neurons` and `n_inputs` are derived from the buffer lengths. All buffers
 /// are length-checked; panics only on programmer error in tests.
 pub fn gif_step_weighted(neurons: &mut GifNeuronState<'_>, inputs: &GifStepInputs<'_>) {
-    gif_step_weighted_with_dynamics(neurons, inputs, &TemporalDynamics::default());
+    gif_step_weighted_with_dynamics(neurons, inputs, &TemporalDynamics::default())
+        .expect("default temporal dynamics are valid");
 }
 
 /// Host GIF step with caller-selected dynamics, matching the CUDA contract.
@@ -149,8 +149,8 @@ pub fn gif_step_weighted_with_dynamics(
     neurons: &mut GifNeuronState<'_>,
     inputs: &GifStepInputs<'_>,
     dynamics: &TemporalDynamics,
-) {
-    dynamics.validate().expect("invalid temporal dynamics");
+) -> Result<(), String> {
+    dynamics.validate()?;
     let n_neurons = neurons.membrane.len();
     let n_inputs = inputs.input_spikes.len();
     assert_eq!(neurons.adaptation.len(), n_neurons);
@@ -191,6 +191,7 @@ pub fn gif_step_weighted_with_dynamics(
         neurons.membrane[tid] = v;
         neurons.spikes_out[tid] = spike;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -327,7 +328,8 @@ mod tests {
                     input_current: &[0.0],
                 },
                 dynamics,
-            );
+            )
+            .unwrap();
             (membrane[0], spikes[0])
         };
         assert_ne!(
