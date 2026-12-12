@@ -25,8 +25,8 @@ macro_rules! walksat_operation {
             clause_len: i32,
             seed: u32,
         ) -> GpuResult<()> {
-            self.$enqueue(assignment, scores, clauses, n_walkers, n_vars, n_clauses, clause_len, seed)?;
-            self.synchronize()
+            self.$enqueue(assignment, scores, clauses, n_walkers, n_vars, n_clauses, clause_len, seed)
+                .and(self.synchronize())
         }
 
         $(#[$async_doc])*
@@ -44,8 +44,8 @@ macro_rules! walksat_operation {
         ) -> GpuResult<()> {
             let kernel = stringify!($sync);
             validate_walksat_args(
-                kernel, assignment.len(), scores.len(), clauses.len(),
-                n_walkers, n_vars, n_clauses, clause_len,
+                kernel, [assignment.len(), scores.len(), clauses.len()],
+                [n_walkers, n_vars, n_clauses, clause_len],
             )?;
             let func = self.kernels()?.get_function(kernel)?;
             let stream = self.ready_stream()?;
@@ -155,13 +155,8 @@ impl GpuAccelerator {
 #[allow(clippy::too_many_arguments)]
 fn validate_walksat_args(
     operation: &str,
-    assignment_len: usize,
-    scores_len: usize,
-    clauses_len: usize,
-    n_walkers: i32,
-    n_vars: i32,
-    n_clauses: i32,
-    clause_len: i32,
+    [assignment_len, scores_len, clauses_len]: [usize; 3],
+    [n_walkers, n_vars, n_clauses, clause_len]: [i32; 4],
 ) -> GpuResult<()> {
     if n_walkers <= 0 {
         return Err(GpuError::invalid_input(format!(

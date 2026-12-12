@@ -26,8 +26,8 @@ impl GpuAccelerator {
         n_keys: usize,
         dim: usize,
     ) -> GpuResult<()> {
-        self.cosine_similarity_batched_async(queries, keys, out, n_queries, n_keys, dim)?;
-        self.synchronize()
+        self.cosine_similarity_batched_async(queries, keys, out, n_queries, n_keys, dim)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::cosine_similarity_batched`]; synchronize before reading
@@ -45,11 +45,8 @@ impl GpuAccelerator {
     ) -> GpuResult<()> {
         let dims = validate_cosine_inputs(
             "cosine_similarity_batched",
-            queries.len(),
-            keys.len(),
-            n_queries,
-            n_keys,
-            dim,
+            [queries.len(), keys.len()],
+            [n_queries, n_keys, dim],
         )?;
         Self::expect_len(
             "similarity output",
@@ -146,11 +143,8 @@ impl GpuAccelerator {
     ) -> GpuResult<()> {
         let dims = validate_cosine_inputs(
             "cosine_similarity_top_k",
-            queries.len(),
-            keys.len(),
-            n_queries,
-            n_keys,
-            dim,
+            [queries.len(), keys.len()],
+            [n_queries, n_keys, dim],
         )?;
         let top_k_i32 = kernel_dimension("cosine_similarity_top_k", "top_k", top_k)?;
         if n_queries == 0 || top_k == 0 {
@@ -203,17 +197,9 @@ struct CosineDims {
 
 fn validate_cosine_inputs(
     operation: &str,
-    queries_len: usize,
-    keys_len: usize,
-    n_queries: usize,
-    n_keys: usize,
-    dim: usize,
+    [queries_len, keys_len]: [usize; 2],
+    [n_queries, n_keys, dim]: [usize; 3],
 ) -> GpuResult<CosineDims> {
-    if dim == 0 {
-        return Err(GpuError::invalid_input(format!(
-            "{operation}: dim must be greater than zero"
-        )));
-    }
     let n_queries_i32 = kernel_dimension(operation, "n_queries", n_queries)?;
     let n_keys_i32 = kernel_dimension(operation, "n_keys", n_keys)?;
     let dim_i32 = kernel_dimension(operation, "dim", dim)?;

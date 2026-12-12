@@ -13,22 +13,34 @@ fn eval_clause(assignment: &[u8], clause: &[i32], n_vars: usize) -> bool {
     })
 }
 
-fn unsat_scores(
-    assignment: &[u8],
-    clauses: &[i32],
-    walkers: usize,
-    vars: usize,
-    width: usize,
-) -> Vec<i32> {
-    (0..walkers)
-        .map(|w| {
-            let row = &assignment[w * vars..(w + 1) * vars];
+fn unsat_scores(assignment: &[u8], clauses: &[i32], vars: usize, width: usize) -> Vec<i32> {
+    assignment
+        .chunks_exact(vars)
+        .map(|row| {
             clauses
                 .chunks_exact(width)
                 .filter(|clause| !eval_clause(row, clause, vars))
                 .count() as i32
         })
         .collect()
+}
+
+#[test]
+#[ignore] // requires GPU + driver >= 570
+fn empty_vectors_have_zero_scores_and_stable_ties() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let empty = GpuBuffer::<f32>::alloc(0).unwrap();
+    let mut scores = GpuBuffer::from_slice(&[1.0f32; 4]).unwrap();
+    let mut indices = GpuBuffer::from_slice(&[-1i32; 4]).unwrap();
+    acc.cosine_similarity_batched(&empty, &empty, &mut scores, 2, 2, 0)
+        .unwrap();
+    assert_eq!(scores.to_vec().unwrap(), [0.0; 4]);
+    scores.upload(&[1.0; 4]).unwrap();
+    acc.cosine_similarity_top_k_async(&empty, &empty, &mut scores, &mut indices, 2, 2, 0, 2)
+        .unwrap();
+    acc.synchronize().unwrap();
+    assert_eq!(scores.to_vec().unwrap(), [0.0; 4]);
+    assert_eq!(indices.to_vec().unwrap(), [0, 1, 0, 1]);
 }
 
 #[test]
@@ -193,7 +205,7 @@ fn walksat_public_wrappers_produce_valid_states() {
     assert!(assignment_host.iter().all(|v| *v <= 1));
     assert_eq!(
         &scores.to_vec().unwrap()[..walkers],
-        unsat_scores(&assignment_host, &clauses_host, walkers, vars, width)
+        unsat_scores(&assignment_host, &clauses_host, vars, width)
     );
 
     acc.satsolver_step(
@@ -212,7 +224,7 @@ fn walksat_public_wrappers_produce_valid_states() {
     let scores_host = scores.to_vec().unwrap();
     assert_eq!(
         &scores_host[..walkers],
-        unsat_scores(&assignment_host, &clauses_host, walkers, vars, width)
+        unsat_scores(&assignment_host, &clauses_host, vars, width)
     );
 
     const SENTINEL: u8 = 2;

@@ -41,7 +41,7 @@ float cosine_pair_score(const float* qv, const float* kv, int dim, int lane)
     float norm_q = 0.0f;
     float norm_k = 0.0f;
     const bool scalar = dim <= WARP_SIZE;
-    for (int i = scalar ? 0 : lane; i < dim; i += scalar ? 1 : WARP_SIZE) {
+    for (long long i = scalar ? 0 : lane; i < dim; i += scalar ? 1 : WARP_SIZE) {
         float qi = qv[i];
         float ki = kv[i];
         dot = fmaf(qi, ki, dot);
@@ -148,8 +148,8 @@ void cosine_similarity_batched(
     int k = blockIdx.x;
     if (q >= n_queries || k >= n_keys) return;
 
-    const float* qv = queries + (long)q * dim;
-    const float* kv = keys    + (long)k * dim;
+    const float* qv = queries + (long long)q * dim;
+    const float* kv = keys    + (long long)k * dim;
 
     // The first full warp computes the pair. Additional warps need not
     // participate; there are no block barriers in this kernel.
@@ -157,7 +157,7 @@ void cosine_similarity_batched(
     if (dim <= WARP_SIZE && threadIdx.x != 0) return;
     float score = cosine_pair_score(qv, kv, dim, threadIdx.x);
     if (threadIdx.x == 0)
-        out[(long)q * n_keys + k] = score;
+        out[(long long)q * n_keys + k] = score;
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -202,15 +202,15 @@ void cosine_similarity_top_k(
 
     int requested_k = (top_k < n_keys) ? top_k : n_keys;
     int actual_k = (requested_k < MAX_ROUTING_TOP_K) ? requested_k : MAX_ROUTING_TOP_K;
-    int* out_idx = top_k_indices + (long)q * top_k;
+    int* out_idx = top_k_indices + (long long)q * top_k;
 
     if (requested_k <= 0) {
-        for (int t = threadIdx.x; t < top_k; t += blockDim.x)
+        for (long long t = threadIdx.x; t < top_k; t += blockDim.x)
             out_idx[t] = -1;
         return;
     }
 
-    const float* qv = queries + (long)q * dim;
+    const float* qv = queries + (long long)q * dim;
     int lane = threadIdx.x & (WARP_SIZE - 1);
     int warp_id = threadIdx.x / WARP_SIZE;
     int n_warps = (blockDim.x + WARP_SIZE - 1) / WARP_SIZE;
@@ -230,12 +230,12 @@ void cosine_similarity_top_k(
     const bool scalar = dim <= WARP_SIZE;
     int first_key = scalar ? threadIdx.x : warp_id;
     int key_stride = scalar ? blockDim.x : n_warps;
-    for (int k = first_key; k < n_keys; k += key_stride) {
-        const float* kv = keys + (long)k * dim;
+    for (long long k = first_key; k < n_keys; k += key_stride) {
+        const float* kv = keys + (long long)k * dim;
         float similarity = cosine_pair_score(qv, kv, dim, lane);
         if (scalar || lane == 0) {
-            similarities[(long)q * n_keys + k] = similarity;
-            topk_insert(similarity, k, local_scores, local_indices, actual_k);
+            similarities[(long long)q * n_keys + k] = similarity;
+            topk_insert(similarity, static_cast<int>(k), local_scores, local_indices, actual_k);
         }
     }
 
@@ -284,6 +284,6 @@ void cosine_similarity_top_k(
         }
     }
 
-    for (int t = actual_k + threadIdx.x; t < top_k; t += blockDim.x)
+    for (long long t = actual_k + threadIdx.x; t < top_k; t += blockDim.x)
         out_idx[t] = -1;
 }
