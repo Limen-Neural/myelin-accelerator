@@ -178,14 +178,6 @@ impl GpuAccelerator {
             return Ok(());
         }
 
-        let buffers = [
-            membrane.usage(),
-            refractory.usage(),
-            spikes_out.usage(),
-            weights.usage_if(n_inputs != 0),
-            input_spikes.usage(),
-        ];
-        self.validate_buffer_owners(&buffers)?;
         let (func, shared_bytes) = self.weighted_lif_kernel("lif_step_weighted", n_inputs)?;
         let stream = self.ready_stream()?;
         let access = super::LaunchAccess::prepare(stream, buffers.into_iter().flatten().collect())?;
@@ -314,24 +306,13 @@ impl GpuAccelerator {
         let weight_elements =
             matrix_elements("lif_step_weighted_per_neuron weights", n_neurons, n_inputs)?;
         Self::expect_len("weights", weights.len(), weight_elements)?;
-        let shared_bytes = lif_weighted_shared_bytes(n_inputs)?;
-        let shared_limit = Self::shared_memory_opt_in_limit()?;
-        if shared_bytes > shared_limit {
-            return Err(GpuError::invalid_input(format!(
-                "lif_step_weighted_per_neuron: dynamic shared-memory size {shared_bytes} exceeds device opt-in limit {shared_limit}; reduce n_inputs"
-            )));
-        }
+        self.require_ready()?;
         if n_neurons == 0 {
-            self.require_ready()?;
             return Ok(());
         }
 
-        let func = self
-            .kernels()?
-            .get_function("lif_step_weighted_per_neuron")?;
-        if shared_bytes > DEFAULT_DYNAMIC_SHARED_MEM_BYTES {
-            Self::opt_in_dynamic_shared_mem(&func, shared_bytes, "lif_step_weighted_per_neuron")?;
-        }
+        let (func, shared_bytes) =
+            self.weighted_lif_kernel("lif_step_weighted_per_neuron", n_inputs)?;
         let stream = self.ready_stream()?;
         let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
 
@@ -357,6 +338,25 @@ impl GpuAccelerator {
             .map_err(|e| Self::launch_error("lif_step_weighted_per_neuron", e))?;
         }
         Ok(())
+    }
+
+    fn weighted_lif_kernel(
+        &self,
+        name: &'static str,
+        n_inputs: usize,
+    ) -> GpuResult<(cust::function::Function<'_>, u32)> {
+        let shared_bytes = lif_weighted_shared_bytes(n_inputs)?;
+        let limit = Self::shared_memory_opt_in_limit()?;
+        if shared_bytes > limit {
+            return Err(GpuError::invalid_input(format!(
+                "{name}: dynamic shared-memory size {shared_bytes} exceeds device opt-in limit {limit}; reduce n_inputs"
+            )));
+        }
+        let func = self.kernels()?.get_function(name)?;
+        if shared_bytes > DEFAULT_DYNAMIC_SHARED_MEM_BYTES {
+            Self::opt_in_dynamic_shared_mem(&func, shared_bytes, name)?;
+        }
+        Ok((func, shared_bytes))
     }
 
     /// Update an exponential spike-rate estimate in place.

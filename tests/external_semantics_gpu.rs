@@ -17,6 +17,8 @@ const OUTPUT_Q88: &str = include_str!("fixtures/snn/spikenaut/parameters_output_
 
 fn decode_q88_file(text: &str) -> Vec<f32> {
     text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
         .map(|line| {
             let raw = u16::from_str_radix(line.trim(), 16).expect("Q8.8 hex word");
             f32::from(raw as i16) / 256.0
@@ -118,14 +120,20 @@ impl SpikenautReference {
                 self.v[n] = 0.0;
             }
         }
-        for (n, &spike) in spikes.iter().enumerate() {
-            if spike != 0 {
-                for (o, out) in self.output.iter_mut().enumerate() {
-                    *out += self.output_weights[n * 3 + o];
-                }
+        self.update_readout(&spikes);
+        spikes
+    }
+    fn update_readout(&mut self, spikes: &[u32]) {
+        for (weights, _) in self
+            .output_weights
+            .chunks_exact(3)
+            .zip(spikes)
+            .filter(|(_, spike)| **spike != 0)
+        {
+            for (out, weight) in self.output.iter_mut().zip(weights) {
+                *out += weight;
             }
         }
-        spikes
     }
 }
 
@@ -142,10 +150,28 @@ fn spikenaut_stimulus(t: usize) -> [f32; 16] {
     out
 }
 
-#[test]
-#[ignore] // requires GPU + driver >= 570
-fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
-    let acc = GpuAccelerator::require_gpu().unwrap();
+fn check_hidden_membrane(got_membrane: &[f32], expected: &[f32], t: usize) {
+    for n in 0..16 {
+        assert!(
+            (got_membrane[n] - expected[n]).abs() <= 2.0e-5,
+            "membrane differs at tick {t} neuron {n}: gpu={} reference={}",
+            got_membrane[n],
+            expected[n]
+        );
+    }
+}
+
+fn transpose_readout(output_neuron_major: &[f32]) -> Vec<f32> {
+    let mut output_rows = vec![0.0f32; 3 * 16];
+    for n in 0..16 {
+        for o in 0..3 {
+            output_rows[o * 16 + n] = output_neuron_major[n * 3 + o];
+        }
+    }
+    output_rows
+}
+
+fn spikenaut_matrices() -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     let hidden = decode_q88_file(HIDDEN_Q88);
     let decay = decode_q88_file(DECAYS_Q88);
     let threshold = decode_q88_file(THRESHOLDS_Q88);
@@ -161,6 +187,15 @@ fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
         weights17.extend_from_slice(&hidden[n * 16..(n + 1) * 16]);
         weights17.push(if n >= 12 { 0.05 } else { 0.0 });
     }
+    let output_rows = transpose_readout(&output_neuron_major);
+    (weights17, decay, threshold, output_rows)
+}
+
+#[test]
+#[ignore] // requires GPU + driver >= 570
+fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let (weights17, decay, threshold, output_rows) = spikenaut_matrices();
     let weights_gpu = GpuBuffer::from_slice(&weights17).unwrap();
     let decay_gpu = GpuBuffer::from_slice(&decay).unwrap();
     let threshold_gpu = GpuBuffer::from_slice(&threshold).unwrap();
@@ -170,12 +205,6 @@ fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
 
     // Reuse the per-neuron linear recurrence as a public readout accumulator:
     // decay=1 and an unreachable threshold makes membrane += W_out @ spikes.
-    let mut output_rows = vec![0.0f32; 3 * 16];
-    for n in 0..16 {
-        for o in 0..3 {
-            output_rows[o * 16 + n] = output_neuron_major[n * 3 + o];
-        }
-    }
     let output_weights_gpu = GpuBuffer::from_slice(&output_rows).unwrap();
     let output_decay_gpu = GpuBuffer::from_slice(&[1.0f32; 3]).unwrap();
     let output_threshold_gpu = GpuBuffer::from_slice(&[f32::MAX; 3]).unwrap();
@@ -207,16 +236,7 @@ fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
             got_spikes, expected_spikes,
             "hidden spikes differ at tick {t}"
         );
-        let got_membrane = membrane.to_vec().unwrap();
-        for n in 0..16 {
-            assert!(
-                (got_membrane[n] - reference.v[n]).abs() <= 2.0e-5,
-                "membrane differs at tick {t} neuron {n}: gpu={} reference={}",
-                got_membrane[n],
-                reference.v[n]
-            );
-        }
-
+        check_hidden_membrane(&membrane.to_vec().unwrap(), &reference.v, t);
         let spike_current: Vec<f32> = got_spikes.iter().map(|&x| x as f32).collect();
         let spike_current_gpu = GpuBuffer::from_slice(&spike_current).unwrap();
         acc.lif_step_weighted_per_neuron(
@@ -242,4 +262,55 @@ fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
             reference.output[o]
         );
     }
+}
+
+#[test]
+#[ignore] // requires GPU + driver >= 570
+fn weighted_per_neuron_lif_uses_distinct_decay_values() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let mut membrane = GpuBuffer::from_slice(&[0.5f32, 0.5]).unwrap();
+    let weights = GpuBuffer::<f32>::alloc(2).unwrap();
+    let input = GpuBuffer::<f32>::alloc(1).unwrap();
+    let decay = GpuBuffer::from_slice(&[0.25f32, 0.75]).unwrap();
+    let threshold = GpuBuffer::from_slice(&[1.0f32, 1.0]).unwrap();
+    let mut refractory = GpuBuffer::<u32>::alloc(2).unwrap();
+    let mut spikes = GpuBuffer::<u32>::alloc(2).unwrap();
+    acc.lif_step_weighted_per_neuron(
+        &mut membrane,
+        &weights,
+        &input,
+        &decay,
+        &threshold,
+        &mut refractory,
+        &mut spikes,
+        0.0,
+        0,
+    )
+    .unwrap();
+    assert_eq!(membrane.to_vec().unwrap(), [0.125, 0.375]);
+    assert_eq!(spikes.to_vec().unwrap(), [0, 0]);
+}
+
+#[test]
+#[ignore] // requires GPU + driver >= 570
+fn empty_per_neuron_lif_leaves_output_tails_intact() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let mut membrane = GpuBuffer::alloc(0).unwrap();
+    let empty = GpuBuffer::alloc(0).unwrap();
+    let mut refractory = GpuBuffer::from_slice(&[2u32]).unwrap();
+    let mut spikes = GpuBuffer::from_slice(&[3u32]).unwrap();
+    acc.lif_step_weighted_per_neuron(
+        &mut membrane,
+        &empty,
+        &empty,
+        &empty,
+        &empty,
+        &mut refractory,
+        &mut spikes,
+        0.0,
+        0,
+    )
+    .unwrap();
+    assert_eq!(refractory.to_vec().unwrap(), [2]);
+    assert_eq!(spikes.to_vec().unwrap(), [3]);
 }

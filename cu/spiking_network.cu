@@ -224,7 +224,7 @@ void lif_step_weighted_per_neuron(
         v = lif_reset;
         refract[tid] = ref - 1u;
     } else {
-        const float* w_row = weights + (long)tid * n_inputs;
+        const float* w_row = weights + (long long)tid * n_inputs;
         float I = 0.0f;
         for (int j = 0; j < n_inputs; ++j)
             I = fmaf(w_row[j], s_inputs[j], I);

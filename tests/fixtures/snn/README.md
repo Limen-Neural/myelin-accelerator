@@ -25,7 +25,8 @@ values.
 
 ## Attribution
 
-- `spikenaut/parameters_weights.mem` — from Spikenaut-SNN,
+- The Spikenaut files `parameters_weights.mem`, `parameters.mem`,
+  `parameters_decay.mem`, and `parameters_output_weights.mem` come from Spikenaut-SNN,
   Copyright (c) 2026 Raul Montoya Cardenas, dual-licensed MIT OR Apache-2.0
   (the same terms as this crate; see `LICENSE-MIT` / `LICENSE-APACHE` in the
   upstream repository).
