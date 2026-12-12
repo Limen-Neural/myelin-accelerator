@@ -191,69 +191,77 @@ fn spikenaut_matrices() -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     (weights17, decay, threshold, output_rows)
 }
 
+struct DeviceBank {
+    membrane: GpuBuffer<f32>,
+    refractory: GpuBuffer<u32>,
+    spikes: GpuBuffer<u32>,
+    weights: GpuBuffer<f32>,
+    decay: GpuBuffer<f32>,
+    threshold: GpuBuffer<f32>,
+}
+
+impl DeviceBank {
+    fn new(weights: &[f32], decay: &[f32], threshold: &[f32]) -> Self {
+        let count = decay.len();
+        Self {
+            membrane: GpuBuffer::alloc(count).unwrap(),
+            refractory: GpuBuffer::alloc(count).unwrap(),
+            spikes: GpuBuffer::alloc(count).unwrap(),
+            weights: GpuBuffer::from_slice(weights).unwrap(),
+            decay: GpuBuffer::from_slice(decay).unwrap(),
+            threshold: GpuBuffer::from_slice(threshold).unwrap(),
+        }
+    }
+
+    fn step(&mut self, acc: &GpuAccelerator, stimulus: &[f32]) {
+        let input = GpuBuffer::from_slice(stimulus).unwrap();
+        acc.lif_step_weighted_per_neuron(
+            LifState {
+                membrane: &mut self.membrane,
+                refractory: &mut self.refractory,
+                spikes_out: &mut self.spikes,
+            },
+            WeightedInput {
+                weights: &self.weights,
+                input_spikes: &input,
+            },
+            PerNeuronDynamics {
+                decay: &self.decay,
+                threshold: &self.threshold,
+                reset: 0.0,
+                refractory_ticks: 0,
+            },
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 #[ignore] // requires GPU + driver >= 570
 fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let (weights17, decay, threshold, output_rows) = spikenaut_matrices();
-    let weights_gpu = GpuBuffer::from_slice(&weights17).unwrap();
-    let decay_gpu = GpuBuffer::from_slice(&decay).unwrap();
-    let threshold_gpu = GpuBuffer::from_slice(&threshold).unwrap();
-    let mut membrane = GpuBuffer::<f32>::alloc(16).unwrap();
-    let mut refractory = GpuBuffer::<u32>::alloc(16).unwrap();
-    let mut spikes = GpuBuffer::<u32>::alloc(16).unwrap();
-
-    // Reuse the per-neuron linear recurrence as a public readout accumulator:
-    // decay=1 and an unreachable threshold makes membrane += W_out @ spikes.
-    let output_weights_gpu = GpuBuffer::from_slice(&output_rows).unwrap();
-    let output_decay_gpu = GpuBuffer::from_slice(&[1.0f32; 3]).unwrap();
-    let output_threshold_gpu = GpuBuffer::from_slice(&[f32::MAX; 3]).unwrap();
-    let mut output_gpu = GpuBuffer::<f32>::alloc(3).unwrap();
-    let mut output_refractory = GpuBuffer::<u32>::alloc(3).unwrap();
-    let mut output_spikes = GpuBuffer::<u32>::alloc(3).unwrap();
-
+    let mut hidden = DeviceBank::new(&weights17, &decay, &threshold);
+    // Unit decay and an unreachable threshold turn this bank into a readout accumulator.
+    let mut readout = DeviceBank::new(&output_rows, &[1.0; 3], &[f32::MAX; 3]);
     let mut reference = SpikenautReference::new();
     for t in 0..96 {
         let stim16 = spikenaut_stimulus(t);
         let mut stim17 = stim16.to_vec();
         stim17.push(1.0);
-        let input_gpu = GpuBuffer::from_slice(&stim17).unwrap();
-        acc.lif_step_weighted_per_neuron(
-            &mut membrane,
-            &weights_gpu,
-            &input_gpu,
-            &decay_gpu,
-            &threshold_gpu,
-            &mut refractory,
-            &mut spikes,
-            0.0,
-            0,
-        )
-        .unwrap();
+        hidden.step(&acc, &stim17);
         let expected_spikes = reference.step(&stim16);
-        let got_spikes = spikes.to_vec().unwrap();
+        let got_spikes = hidden.spikes.to_vec().unwrap();
         assert_eq!(
             got_spikes, expected_spikes,
             "hidden spikes differ at tick {t}"
         );
-        check_hidden_membrane(&membrane.to_vec().unwrap(), &reference.v, t);
+        check_hidden_membrane(&hidden.membrane.to_vec().unwrap(), &reference.v, t);
         let spike_current: Vec<f32> = got_spikes.iter().map(|&x| x as f32).collect();
-        let spike_current_gpu = GpuBuffer::from_slice(&spike_current).unwrap();
-        acc.lif_step_weighted_per_neuron(
-            &mut output_gpu,
-            &output_weights_gpu,
-            &spike_current_gpu,
-            &output_decay_gpu,
-            &output_threshold_gpu,
-            &mut output_refractory,
-            &mut output_spikes,
-            0.0,
-            0,
-        )
-        .unwrap();
+        readout.step(&acc, &spike_current);
     }
 
-    let got_output = output_gpu.to_vec().unwrap();
+    let got_output = readout.membrane.to_vec().unwrap();
     for o in 0..3 {
         assert!(
             (got_output[o] - reference.output[o]).abs() <= 1.0e-5,
