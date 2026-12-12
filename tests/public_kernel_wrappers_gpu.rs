@@ -26,6 +26,17 @@ fn unsat_scores(assignment: &[u8], clauses: &[i32], vars: usize, width: usize) -
         .collect()
 }
 
+// Exercise both public entry points against the same device-read oracle.
+macro_rules! run_wrapper {
+    ($acc:ident, $enqueue:ident, $sync:ident, $async:ident $(, $arg:expr)* $(,)?) => {
+        if $enqueue {
+            $acc.$async($($arg),*).and_then(|()| $acc.synchronize())
+        } else {
+            $acc.$sync($($arg),*)
+        }
+    };
+}
+
 #[test]
 #[ignore] // requires GPU + driver >= 570
 fn empty_vectors_have_zero_scores_and_stable_ties() {
@@ -69,7 +80,13 @@ fn empty_vectors_have_zero_scores_and_stable_ties() {
 #[test]
 #[ignore] // requires GPU + driver >= 570
 fn lif_rate_and_reset_public_wrappers_match_oracles() {
-    use myelin_accelerator::oracle::{lif_step_oracle, lif_step_weighted_oracle};
+    for enqueue in [false, true] {
+        check_lif_step(enqueue);
+    }
+}
+
+fn check_lif_step(enqueue: bool) {
+    use myelin_accelerator::oracle::lif_step_oracle;
 
     let acc = GpuAccelerator::require_gpu().unwrap();
 
@@ -82,7 +99,11 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     let current_gpu = GpuBuffer::from_slice(&current).unwrap();
     let mut refractory = GpuBuffer::from_slice(&[0u32, 0, 1]).unwrap();
     let mut spikes = GpuBuffer::<u32>::alloc(3).unwrap();
-    acc.lif_step(
+    run_wrapper!(
+        acc,
+        enqueue,
+        lif_step,
+        lif_step_async,
         LifState {
             membrane: &mut membrane,
             refractory: &mut refractory,
@@ -95,6 +116,12 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     assert_eq!(refractory.to_vec().unwrap(), expected_ref);
     assert_eq!(spikes.to_vec().unwrap(), expected_spikes);
 
+    check_weighted_lif(&acc, enqueue);
+}
+
+fn check_weighted_lif(acc: &GpuAccelerator, enqueue: bool) {
+    use myelin_accelerator::oracle::lif_step_weighted_oracle;
+
     let weights = vec![0.5f32, 0.25, -0.5, 0.75, 1.0, 0.5];
     let input = vec![1.0f32, 0.0, 1.0];
     let mut expected_mem = vec![0.1f32, 0.4];
@@ -106,7 +133,11 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     let input_gpu = GpuBuffer::from_slice(&input).unwrap();
     let mut refractory = GpuBuffer::from_slice(&[0u32, 0]).unwrap();
     let mut spikes = GpuBuffer::<u32>::alloc(2).unwrap();
-    acc.lif_step_weighted(
+    run_wrapper!(
+        acc,
+        enqueue,
+        lif_step_weighted,
+        lif_step_weighted_async,
         LifState {
             membrane: &mut membrane,
             refractory: &mut refractory,
@@ -122,7 +153,16 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     assert_eq!(refractory.to_vec().unwrap(), expected_ref);
     assert_eq!(spikes.to_vec().unwrap(), expected_spikes);
 
-    acc.spike_rate(&mut membrane, &input_gpu, 0.5).unwrap();
+    run_wrapper!(
+        acc,
+        enqueue,
+        spike_rate,
+        spike_rate_async,
+        &mut membrane,
+        &input_gpu,
+        0.5
+    )
+    .unwrap();
     let rates = membrane.to_vec().unwrap();
     for (&rate, (&v, &spike)) in rates
         .iter()
@@ -130,7 +170,15 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     {
         assert_eq!(rate.to_bits(), (0.5f32.mul_add(v, 0.5 * spike)).to_bits());
     }
-    acc.reset_membrane(&mut membrane, -0.25).unwrap();
+    run_wrapper!(
+        acc,
+        enqueue,
+        reset_membrane,
+        reset_membrane_async,
+        &mut membrane,
+        -0.25
+    )
+    .unwrap();
     assert_eq!(membrane.to_vec().unwrap(), [-0.25, -0.25]);
 }
 
@@ -251,6 +299,12 @@ fn cosine_batched_spans_cuda_grid_y_limit() {
 #[test]
 #[ignore] // requires GPU + driver >= 570
 fn walksat_public_wrappers_produce_valid_states() {
+    for enqueue in [false, true] {
+        check_satsolver_init(enqueue);
+    }
+}
+
+fn check_satsolver_init(enqueue: bool) {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let (walkers, vars, width) = (4usize, 3usize, 2usize);
     let clauses_host = [0i32, 2, 1, 4, 3, 5];
@@ -259,7 +313,11 @@ fn walksat_public_wrappers_produce_valid_states() {
     let mut scores = GpuBuffer::<i32>::alloc(walkers + 1).unwrap();
     let clauses = GpuBuffer::from_slice(&clauses_host).unwrap();
 
-    acc.satsolver_init(
+    run_wrapper!(
+        acc,
+        enqueue,
+        satsolver_init,
+        satsolver_init_async,
         &mut assignment,
         &mut scores,
         &clauses,
@@ -277,7 +335,11 @@ fn walksat_public_wrappers_produce_valid_states() {
         unsat_scores(&assignment_host, &clauses_host, vars, width)
     );
 
-    acc.satsolver_step(
+    run_wrapper!(
+        acc,
+        enqueue,
+        satsolver_step,
+        satsolver_step_async,
         &mut assignment,
         &mut scores,
         &clauses,
@@ -299,11 +361,27 @@ fn walksat_public_wrappers_produce_valid_states() {
     const SENTINEL: u8 = 2;
     let mut solved = GpuBuffer::from_slice(&vec![SENTINEL; walkers + 2]).unwrap();
     assert_eq!(scores_host[walkers], 0, "spare score is not a solution");
-    acc.satsolver_check_solution(&scores, &mut solved, 0)
-        .unwrap();
+    run_wrapper!(
+        acc,
+        enqueue,
+        satsolver_check_solution,
+        satsolver_check_solution_async,
+        &scores,
+        &mut solved,
+        0
+    )
+    .unwrap();
     assert_eq!(solved.to_vec().unwrap(), vec![SENTINEL; walkers + 2]);
-    acc.satsolver_check_solution(&scores, &mut solved, walkers as i32)
-        .unwrap();
+    run_wrapper!(
+        acc,
+        enqueue,
+        satsolver_check_solution,
+        satsolver_check_solution_async,
+        &scores,
+        &mut solved,
+        walkers as i32
+    )
+    .unwrap();
     let expected: Vec<u8> = scores_host[..walkers]
         .iter()
         .map(|s| u8::from(*s == 0))

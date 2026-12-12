@@ -16,7 +16,7 @@ fn unavailable(result: Result<(), GpuError>) {
 }
 
 #[test]
-fn accelerator_public_lif_cosine_and_walksat_wrappers_fail_closed() {
+fn lif_wrappers_fail_closed() {
     let acc = GpuAccelerator::new();
 
     let mut membrane = GpuBuffer::<f32>::alloc(2).unwrap();
@@ -52,7 +52,11 @@ fn accelerator_public_lif_cosine_and_walksat_wrappers_fail_closed() {
     );
     assert!(acc.spike_rate(&mut membrane, &input_spikes, 0.95).is_err());
     assert!(acc.reset_membrane(&mut membrane, 0.0).is_err());
+}
 
+#[test]
+fn cosine_wrappers_fail_closed() {
+    let acc = GpuAccelerator::new();
     let queries = GpuBuffer::<f32>::alloc(4).unwrap();
     let keys = GpuBuffer::<f32>::alloc(4).unwrap();
     let mut scores_matrix = GpuBuffer::<f32>::alloc(4).unwrap();
@@ -87,7 +91,11 @@ fn accelerator_public_lif_cosine_and_walksat_wrappers_fail_closed() {
         )
         .is_err()
     );
+}
 
+#[test]
+fn walksat_wrappers_fail_closed() {
+    let acc = GpuAccelerator::new();
     let mut assignment = GpuBuffer::<u8>::alloc(2).unwrap();
     let mut sat_scores = GpuBuffer::<i32>::alloc(1).unwrap();
     let clauses = GpuBuffer::<i32>::alloc(3).unwrap();
@@ -107,7 +115,7 @@ fn accelerator_public_lif_cosine_and_walksat_wrappers_fail_closed() {
 }
 
 #[test]
-fn accelerator_public_async_kernel_wrappers_fail_closed_without_writes() {
+fn lif_async_fails_without_writes() {
     let acc = GpuAccelerator::new();
     let input = GpuBuffer::from_slice(&[1.0f32]).unwrap();
     let mut state = GpuBuffer::from_slice(&[0.5f32]).unwrap();
