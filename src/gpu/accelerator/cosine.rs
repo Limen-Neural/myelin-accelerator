@@ -4,6 +4,7 @@
 use super::GpuAccelerator;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
+use crate::{CosineBatch, TopKSelection};
 use cust::launch;
 
 const COSINE_BATCHED_BLOCK_SIZE: u32 = 32;
@@ -19,14 +20,10 @@ impl GpuAccelerator {
     /// used. Synchronizes before returning.
     pub fn cosine_similarity_batched(
         &self,
-        queries: &GpuBuffer<f32>,
-        keys: &GpuBuffer<f32>,
+        batch: CosineBatch<'_>,
         out: &mut GpuBuffer<f32>,
-        n_queries: usize,
-        n_keys: usize,
-        dim: usize,
     ) -> GpuResult<()> {
-        self.cosine_similarity_batched_async(queries, keys, out, n_queries, n_keys, dim)
+        self.cosine_similarity_batched_async(batch, out)
             .and(self.synchronize())
     }
 
@@ -36,13 +33,16 @@ impl GpuAccelerator {
     /// launch error. Discard the output on error: it may be partially written.
     pub fn cosine_similarity_batched_async(
         &self,
-        queries: &GpuBuffer<f32>,
-        keys: &GpuBuffer<f32>,
+        batch: CosineBatch<'_>,
         out: &mut GpuBuffer<f32>,
-        n_queries: usize,
-        n_keys: usize,
-        dim: usize,
     ) -> GpuResult<()> {
+        let CosineBatch {
+            queries,
+            keys,
+            n_queries,
+            n_keys,
+            dim,
+        } = batch;
         let dims = validate_cosine_inputs(
             "cosine_similarity_batched",
             [queries.len(), keys.len()],
@@ -98,49 +98,35 @@ impl GpuAccelerator {
     /// score with lower-key tie breaks; at most 32 keys are selected and unused
     /// slots are `-1`. A `top_k` of zero is a no-op that requires no output
     /// storage. Synchronizes before returning.
-    #[allow(clippy::too_many_arguments)]
-    // @codescene(disable:"Excess Number of Function Arguments")
     pub fn cosine_similarity_top_k(
         &self,
-        queries: &GpuBuffer<f32>,
-        keys: &GpuBuffer<f32>,
+        batch: CosineBatch<'_>,
         similarities: &mut GpuBuffer<f32>,
-        top_k_indices: &mut GpuBuffer<i32>,
-        n_queries: usize,
-        n_keys: usize,
-        dim: usize,
-        top_k: usize,
+        selection: TopKSelection<'_>,
     ) -> GpuResult<()> {
-        let launch_result = self.cosine_similarity_top_k_async(
-            queries,
-            keys,
-            similarities,
-            top_k_indices,
-            n_queries,
-            n_keys,
-            dim,
-            top_k,
-        );
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.cosine_similarity_top_k_async(batch, similarities, selection)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::cosine_similarity_top_k`]; synchronize before reading
     /// or reusing the buffers.
-    #[allow(clippy::too_many_arguments)]
-    // @codescene(disable:"Excess Number of Function Arguments")
     pub fn cosine_similarity_top_k_async(
         &self,
-        queries: &GpuBuffer<f32>,
-        keys: &GpuBuffer<f32>,
+        batch: CosineBatch<'_>,
         similarities: &mut GpuBuffer<f32>,
-        top_k_indices: &mut GpuBuffer<i32>,
-        n_queries: usize,
-        n_keys: usize,
-        dim: usize,
-        top_k: usize,
+        selection: TopKSelection<'_>,
     ) -> GpuResult<()> {
+        let CosineBatch {
+            queries,
+            keys,
+            n_queries,
+            n_keys,
+            dim,
+        } = batch;
+        let TopKSelection {
+            indices: top_k_indices,
+            count: top_k,
+        } = selection;
         let dims = validate_cosine_inputs(
             "cosine_similarity_top_k",
             [queries.len(), keys.len()],

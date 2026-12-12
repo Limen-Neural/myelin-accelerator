@@ -4,6 +4,7 @@
 use super::GpuAccelerator;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
+use crate::{LifState, WeightedInput};
 use cust::launch;
 
 const LIF_BLOCK_SIZE: u32 = 256;
@@ -15,27 +16,22 @@ impl GpuAccelerator {
     /// `membrane.len()` is the neuron count. `input_current`, `refractory`,
     /// and `spikes_out` must each contain at least that many elements.
     /// Synchronizes before returning.
-    pub fn lif_step(
-        &self,
-        membrane: &mut GpuBuffer<f32>,
-        input_current: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
-        let launch_result = self.lif_step_async(membrane, input_current, refractory, spikes_out);
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+    pub fn lif_step(&self, state: LifState<'_>, input_current: &GpuBuffer<f32>) -> GpuResult<()> {
+        self.lif_step_async(state, input_current)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::lif_step`]; synchronize before reading or reusing the buffers.
     pub fn lif_step_async(
         &self,
-        membrane: &mut GpuBuffer<f32>,
+        state: LifState<'_>,
         input_current: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
     ) -> GpuResult<()> {
+        let LifState {
+            membrane,
+            refractory,
+            spikes_out,
+        } = state;
         let n_neurons = membrane.len();
         Self::expect_len("input_current", input_current.len(), n_neurons)?;
         Self::expect_len("refractory", refractory.len(), n_neurons)?;
@@ -78,29 +74,29 @@ impl GpuAccelerator {
     /// satisfy that contract. Synchronizes before returning.
     pub fn lif_step_weighted(
         &self,
-        membrane: &mut GpuBuffer<f32>,
-        weights: &GpuBuffer<f32>,
-        input_spikes: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
     ) -> GpuResult<()> {
-        let launch_result =
-            self.lif_step_weighted_async(membrane, weights, input_spikes, refractory, spikes_out);
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.lif_step_weighted_async(state, input)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::lif_step_weighted`]; synchronize before reading or
     /// reusing the buffers.
     pub fn lif_step_weighted_async(
         &self,
-        membrane: &mut GpuBuffer<f32>,
-        weights: &GpuBuffer<f32>,
-        input_spikes: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
     ) -> GpuResult<()> {
+        let LifState {
+            membrane,
+            refractory,
+            spikes_out,
+        } = state;
+        let WeightedInput {
+            weights,
+            input_spikes,
+        } = input;
         let n_neurons = membrane.len();
         let n_inputs = input_spikes.len();
         Self::expect_len("refractory", refractory.len(), n_neurons)?;
@@ -163,10 +159,8 @@ impl GpuAccelerator {
         spikes: &GpuBuffer<f32>,
         alpha: f32,
     ) -> GpuResult<()> {
-        let launch_result = self.spike_rate_async(rates, spikes, alpha);
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.spike_rate_async(rates, spikes, alpha)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::spike_rate`]; synchronize before reading or reusing the buffers.
@@ -178,38 +172,30 @@ impl GpuAccelerator {
     ) -> GpuResult<()> {
         let n_neurons = rates.len();
         Self::expect_len("spikes", spikes.len(), n_neurons)?;
-        let n_neurons_i32 = kernel_dimension("spike_rate", "n_neurons", n_neurons)?;
-        if n_neurons == 0 {
-            self.require_ready()?;
-            return Ok(());
-        }
-
-        let func = self.kernels()?.get_function("spike_rate")?;
-        let stream = self.ready_stream()?;
-        let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
-
-        // SAFETY: the CUDA entry is `(float* rates, const float* spikes,
-        // int n_neurons, float alpha)`. Both arrays contain at least
-        // `n_neurons` elements, the grid covers every neuron, and the kernel
-        // guards `tid >= n_neurons`. Buffers remain alive until synchronization.
-        unsafe {
-            launch!(func<<<grid, LIF_BLOCK_SIZE, 0, stream>>>(
-                rates.as_device_ptr(),
-                spikes.as_device_ptr(),
-                n_neurons_i32,
-                alpha,
-            ))
-            .map_err(|e| Self::launch_error("spike_rate", e))?;
-        }
-        Ok(())
+        self.launch_neuron_update(
+            "spike_rate",
+            n_neurons,
+            |func, stream, grid, n_neurons_i32| {
+                // SAFETY: the CUDA entry is `(float* rates, const float* spikes,
+                // int n_neurons, float alpha)`. Both arrays contain at least
+                // `n_neurons` elements, the grid covers every neuron, and the kernel
+                // guards `tid >= n_neurons`. Buffers remain alive until synchronization.
+                unsafe {
+                    launch!(func<<<grid, LIF_BLOCK_SIZE, 0, stream>>>(
+                        rates.as_device_ptr(),
+                        spikes.as_device_ptr(),
+                        n_neurons_i32,
+                        alpha,
+                    ))
+                }
+            },
+        )
     }
 
     /// Reset every membrane potential in `membrane` to `v_reset`.
     pub fn reset_membrane(&self, membrane: &mut GpuBuffer<f32>, v_reset: f32) -> GpuResult<()> {
-        let launch_result = self.reset_membrane_async(membrane, v_reset);
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.reset_membrane_async(membrane, v_reset)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::reset_membrane`]; synchronize before reading or reusing the buffer.
@@ -219,29 +205,43 @@ impl GpuAccelerator {
         v_reset: f32,
     ) -> GpuResult<()> {
         let n_neurons = membrane.len();
-        let n_neurons_i32 = kernel_dimension("reset_membrane", "n_neurons", n_neurons)?;
-        if n_neurons == 0 {
-            self.require_ready()?;
+        self.launch_neuron_update(
+            "reset_membrane",
+            n_neurons,
+            |func, stream, grid, n_neurons_i32| {
+                // SAFETY: the CUDA entry is `(float* membrane, int n_neurons,
+                // float v_reset)`. The buffer contains `n_neurons` elements, the grid
+                // covers every neuron, and the kernel guards `tid >= n_neurons`. The
+                // buffer remains alive until synchronization.
+                unsafe {
+                    launch!(func<<<grid, LIF_BLOCK_SIZE, 0, stream>>>(
+                        membrane.as_device_ptr(),
+                        n_neurons_i32,
+                        v_reset,
+                    ))
+                }
+            },
+        )
+    }
+    fn launch_neuron_update(
+        &self,
+        name: &'static str,
+        count: usize,
+        launch: impl FnOnce(
+            cust::function::Function<'_>,
+            &cust::stream::Stream,
+            u32,
+            i32,
+        ) -> cust::error::CudaResult<()>,
+    ) -> GpuResult<()> {
+        let count = kernel_dimension(name, "n_neurons", count)?;
+        self.require_ready()?;
+        if count == 0 {
             return Ok(());
         }
-
-        let func = self.kernels()?.get_function("reset_membrane")?;
-        let stream = self.ready_stream()?;
-        let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
-
-        // SAFETY: the CUDA entry is `(float* membrane, int n_neurons,
-        // float v_reset)`. The buffer contains `n_neurons` elements, the grid
-        // covers every neuron, and the kernel guards `tid >= n_neurons`. The
-        // buffer remains alive until synchronization.
-        unsafe {
-            launch!(func<<<grid, LIF_BLOCK_SIZE, 0, stream>>>(
-                membrane.as_device_ptr(),
-                n_neurons_i32,
-                v_reset,
-            ))
-            .map_err(|e| Self::launch_error("reset_membrane", e))?;
-        }
-        Ok(())
+        let func = self.kernels()?.get_function(name)?;
+        let grid = Self::ceil_div_u32(count as u32, LIF_BLOCK_SIZE);
+        launch(func, self.ready_stream()?, grid, count).map_err(|e| Self::launch_error(name, e))
     }
 }
 

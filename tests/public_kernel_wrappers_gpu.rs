@@ -4,6 +4,7 @@
 //! GPU evidence for the stable kernel wrappers added in GH #63.
 #![cfg(feature = "cuda")]
 
+use myelin_accelerator::{CosineBatch, LifState, TopKSelection, WeightedInput};
 use myelin_accelerator::{GpuAccelerator, GpuBuffer, GpuError};
 
 fn eval_clause(assignment: &[u8], clause: &[i32], n_vars: usize) -> bool {
@@ -32,12 +33,34 @@ fn empty_vectors_have_zero_scores_and_stable_ties() {
     let empty = GpuBuffer::<f32>::alloc(0).unwrap();
     let mut scores = GpuBuffer::from_slice(&[1.0f32; 4]).unwrap();
     let mut indices = GpuBuffer::from_slice(&[-1i32; 4]).unwrap();
-    acc.cosine_similarity_batched(&empty, &empty, &mut scores, 2, 2, 0)
-        .unwrap();
+    acc.cosine_similarity_batched(
+        CosineBatch {
+            queries: &empty,
+            keys: &empty,
+            n_queries: 2,
+            n_keys: 2,
+            dim: 0,
+        },
+        &mut scores,
+    )
+    .unwrap();
     assert_eq!(scores.to_vec().unwrap(), [0.0; 4]);
     scores.upload(&[1.0; 4]).unwrap();
-    acc.cosine_similarity_top_k_async(&empty, &empty, &mut scores, &mut indices, 2, 2, 0, 2)
-        .unwrap();
+    acc.cosine_similarity_top_k_async(
+        CosineBatch {
+            queries: &empty,
+            keys: &empty,
+            n_queries: 2,
+            n_keys: 2,
+            dim: 0,
+        },
+        &mut scores,
+        TopKSelection {
+            indices: &mut indices,
+            count: 2,
+        },
+    )
+    .unwrap();
     acc.synchronize().unwrap();
     assert_eq!(scores.to_vec().unwrap(), [0.0; 4]);
     assert_eq!(indices.to_vec().unwrap(), [0, 1, 0, 1]);
@@ -59,8 +82,15 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     let current_gpu = GpuBuffer::from_slice(&current).unwrap();
     let mut refractory = GpuBuffer::from_slice(&[0u32, 0, 1]).unwrap();
     let mut spikes = GpuBuffer::<u32>::alloc(3).unwrap();
-    acc.lif_step(&mut membrane, &current_gpu, &mut refractory, &mut spikes)
-        .unwrap();
+    acc.lif_step(
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes,
+        },
+        &current_gpu,
+    )
+    .unwrap();
     assert_eq!(membrane.to_vec().unwrap(), expected_mem);
     assert_eq!(refractory.to_vec().unwrap(), expected_ref);
     assert_eq!(spikes.to_vec().unwrap(), expected_spikes);
@@ -77,11 +107,15 @@ fn lif_rate_and_reset_public_wrappers_match_oracles() {
     let mut refractory = GpuBuffer::from_slice(&[0u32, 0]).unwrap();
     let mut spikes = GpuBuffer::<u32>::alloc(2).unwrap();
     acc.lif_step_weighted(
-        &mut membrane,
-        &weights_gpu,
-        &input_gpu,
-        &mut refractory,
-        &mut spikes,
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes,
+        },
+        WeightedInput {
+            weights: &weights_gpu,
+            input_spikes: &input_gpu,
+        },
     )
     .unwrap();
     assert_eq!(membrane.to_vec().unwrap(), expected_mem);
@@ -109,20 +143,33 @@ fn cosine_public_wrappers_agree_on_scores_and_indices() {
     let queries_gpu = GpuBuffer::from_slice(&queries).unwrap();
     let keys_gpu = GpuBuffer::from_slice(&keys).unwrap();
     let mut batched = GpuBuffer::<f32>::alloc(6).unwrap();
-    acc.cosine_similarity_batched(&queries_gpu, &keys_gpu, &mut batched, 2, 3, 3)
-        .unwrap();
+    acc.cosine_similarity_batched(
+        CosineBatch {
+            queries: &queries_gpu,
+            keys: &keys_gpu,
+            n_queries: 2,
+            n_keys: 3,
+            dim: 3,
+        },
+        &mut batched,
+    )
+    .unwrap();
 
     let mut selected = GpuBuffer::<f32>::alloc(6).unwrap();
     let mut indices = GpuBuffer::<i32>::alloc(4).unwrap();
     acc.cosine_similarity_top_k(
-        &queries_gpu,
-        &keys_gpu,
+        CosineBatch {
+            queries: &queries_gpu,
+            keys: &keys_gpu,
+            n_queries: 2,
+            n_keys: 3,
+            dim: 3,
+        },
         &mut selected,
-        &mut indices,
-        2,
-        3,
-        3,
-        2,
+        TopKSelection {
+            indices: &mut indices,
+            count: 2,
+        },
     )
     .unwrap();
     let expected =
@@ -147,8 +194,21 @@ fn cosine_top_k_zero_needs_no_outputs() {
     let mut similarities = GpuBuffer::<f32>::alloc(0).unwrap();
     let mut indices = GpuBuffer::<i32>::alloc(0).unwrap();
 
-    acc.cosine_similarity_top_k(&queries, &keys, &mut similarities, &mut indices, 1, 2, 2, 0)
-        .unwrap();
+    acc.cosine_similarity_top_k(
+        CosineBatch {
+            queries: &queries,
+            keys: &keys,
+            n_queries: 1,
+            n_keys: 2,
+            dim: 2,
+        },
+        &mut similarities,
+        TopKSelection {
+            indices: &mut indices,
+            count: 0,
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -161,8 +221,17 @@ fn cosine_batched_spans_cuda_grid_y_limit() {
     let queries = GpuBuffer::from_slice(&host_queries).unwrap();
     let keys = GpuBuffer::from_slice(&[1.0f32, 0.0, 0.0, 1.0]).unwrap();
     let mut out = GpuBuffer::from_slice(&vec![3.0f32; n_queries * 2 + 1]).unwrap();
-    acc.cosine_similarity_batched_async(&queries, &keys, &mut out, n_queries, 2, 2)
-        .unwrap();
+    acc.cosine_similarity_batched_async(
+        CosineBatch {
+            queries: &queries,
+            keys: &keys,
+            n_queries,
+            n_keys: 2,
+            dim: 2,
+        },
+        &mut out,
+    )
+    .unwrap();
     acc.synchronize().unwrap();
 
     let scores = out.to_vec().unwrap();

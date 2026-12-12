@@ -136,6 +136,21 @@ pub struct GpuAccelerator {
     capabilities: CapabilityReport,
 }
 
+// Each CPU fallback has the same buffer contract as its CUDA entry points.
+macro_rules! unavailable_pair {
+    ($sync:ident, $enqueue:ident; $($arg:ty),+ $(,)?) => {
+        #[allow(clippy::too_many_arguments)]
+        pub fn $sync(&self, $(_: $arg),+) -> GpuResult<()> {
+            Err(self.unavailable_error())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn $enqueue(&self, $(_: $arg),+) -> GpuResult<()> {
+            Err(self.unavailable_error())
+        }
+    };
+}
+
 impl GpuAccelerator {
     /// Construct with [`ExecutionPolicy::PreferGpu`] (caller-approved CPU fallback).
     pub fn new() -> Self {
@@ -300,200 +315,41 @@ impl GpuAccelerator {
         Err(self.unavailable_error())
     }
 
-    pub fn lif_step(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(lif_step, lif_step_async;
+        crate::LifState<'_>, &GpuBuffer<f32>
+    );
 
-    pub fn lif_step_async(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(lif_step_weighted, lif_step_weighted_async;
+        crate::LifState<'_>, crate::WeightedInput<'_>
+    );
 
-    pub fn lif_step_weighted(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(spike_rate, spike_rate_async;
+        &mut GpuBuffer<f32>, &GpuBuffer<f32>, f32
+    );
 
-    pub fn lif_step_weighted_async(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(reset_membrane, reset_membrane_async;
+        &mut GpuBuffer<f32>, f32
+    );
 
-    pub fn spike_rate(&self, _: &mut GpuBuffer<f32>, _: &GpuBuffer<f32>, _: f32) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(cosine_similarity_batched, cosine_similarity_batched_async;
+        crate::CosineBatch<'_>, &mut GpuBuffer<f32>
+    );
 
-    pub fn spike_rate_async(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: f32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(cosine_similarity_top_k, cosine_similarity_top_k_async;
+        crate::CosineBatch<'_>, &mut GpuBuffer<f32>, crate::TopKSelection<'_>
+    );
 
-    pub fn reset_membrane(&self, _: &mut GpuBuffer<f32>, _: f32) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(satsolver_init, satsolver_init_async;
+        &mut GpuBuffer<u8>, &mut GpuBuffer<i32>, &GpuBuffer<i32>, i32, i32, i32, i32, u32
+    );
 
-    pub fn reset_membrane_async(&self, _: &mut GpuBuffer<f32>, _: f32) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(satsolver_step, satsolver_step_async;
+        &mut GpuBuffer<u8>, &mut GpuBuffer<i32>, &GpuBuffer<i32>, i32, i32, i32, i32, u32
+    );
 
-    pub fn cosine_similarity_batched(
-        &self,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<f32>,
-        _: usize,
-        _: usize,
-        _: usize,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    pub fn cosine_similarity_batched_async(
-        &self,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<f32>,
-        _: usize,
-        _: usize,
-        _: usize,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn cosine_similarity_top_k(
-        &self,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<f32>,
-        _: &mut GpuBuffer<i32>,
-        _: usize,
-        _: usize,
-        _: usize,
-        _: usize,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn cosine_similarity_top_k_async(
-        &self,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<f32>,
-        _: &mut GpuBuffer<i32>,
-        _: usize,
-        _: usize,
-        _: usize,
-        _: usize,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn satsolver_init(
-        &self,
-        _: &mut GpuBuffer<u8>,
-        _: &mut GpuBuffer<i32>,
-        _: &GpuBuffer<i32>,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: u32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn satsolver_init_async(
-        &self,
-        _: &mut GpuBuffer<u8>,
-        _: &mut GpuBuffer<i32>,
-        _: &GpuBuffer<i32>,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: u32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn satsolver_step(
-        &self,
-        _: &mut GpuBuffer<u8>,
-        _: &mut GpuBuffer<i32>,
-        _: &GpuBuffer<i32>,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: u32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn satsolver_step_async(
-        &self,
-        _: &mut GpuBuffer<u8>,
-        _: &mut GpuBuffer<i32>,
-        _: &GpuBuffer<i32>,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: u32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    pub fn satsolver_check_solution(
-        &self,
-        _: &GpuBuffer<i32>,
-        _: &mut GpuBuffer<u8>,
-        _: i32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
-
-    pub fn satsolver_check_solution_async(
-        &self,
-        _: &GpuBuffer<i32>,
-        _: &mut GpuBuffer<u8>,
-        _: i32,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(satsolver_check_solution, satsolver_check_solution_async;
+        &GpuBuffer<i32>, &mut GpuBuffer<u8>, i32
+    );
 
     pub fn ensure_temporal_state(&mut self, _: usize, _: usize) -> GpuResult<()> {
         Err(GpuError::NoGpu)

@@ -530,6 +530,7 @@ fn capability_report_for_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{LifState, WeightedInput};
 
     #[test]
     fn fallback_report_preserves_sanitized_initialization_detail() {
@@ -615,20 +616,28 @@ mod tests {
         let mut spikes_out = GpuBuffer::<u32>::alloc(0).unwrap();
         let error = acc
             .lif_step_weighted_async(
-                &mut membrane,
-                &no_weights,
-                &no_inputs,
-                &mut refractory,
-                &mut spikes_out,
+                LifState {
+                    membrane: &mut membrane,
+                    refractory: &mut refractory,
+                    spikes_out: &mut spikes_out,
+                },
+                WeightedInput {
+                    weights: &no_weights,
+                    input_spikes: &no_inputs,
+                },
             )
             .unwrap_err();
         let sync_error = acc
             .lif_step_weighted(
-                &mut membrane,
-                &no_weights,
-                &no_inputs,
-                &mut refractory,
-                &mut spikes_out,
+                LifState {
+                    membrane: &mut membrane,
+                    refractory: &mut refractory,
+                    spikes_out: &mut spikes_out,
+                },
+                WeightedInput {
+                    weights: &no_weights,
+                    input_spikes: &no_inputs,
+                },
             )
             .unwrap_err();
         // Both public entry points must return the recorded fallback, even
@@ -664,11 +673,15 @@ mod tests {
         let mut refractory = GpuBuffer::<u32>::alloc(1).unwrap();
         let mut spikes = GpuBuffer::<u32>::alloc(1).unwrap();
         acc.lif_step_weighted(
-            &mut membrane,
-            &weights,
-            &input,
-            &mut refractory,
-            &mut spikes,
+            LifState {
+                membrane: &mut membrane,
+                refractory: &mut refractory,
+                spikes_out: &mut spikes,
+            },
+            WeightedInput {
+                weights: &weights,
+                input_spikes: &input,
+            },
         )
         .unwrap();
         assert_eq!(membrane.to_vec().unwrap(), [0.25]);
@@ -676,11 +689,15 @@ mod tests {
         let oversized = GpuBuffer::<f32>::alloc(limit / f32_bytes + 1).unwrap();
         let error = acc
             .lif_step_weighted_async(
-                &mut membrane,
-                &oversized,
-                &oversized,
-                &mut refractory,
-                &mut spikes,
+                LifState {
+                    membrane: &mut membrane,
+                    refractory: &mut refractory,
+                    spikes_out: &mut spikes,
+                },
+                WeightedInput {
+                    weights: &oversized,
+                    input_spikes: &oversized,
+                },
             )
             .unwrap_err();
         assert!(

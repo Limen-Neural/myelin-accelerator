@@ -106,10 +106,8 @@ impl GpuAccelerator {
         solved: &mut GpuBuffer<u8>,
         n_walkers: i32,
     ) -> GpuResult<()> {
-        let launch_result = self.satsolver_check_solution_async(scores, solved, n_walkers);
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.satsolver_check_solution_async(scores, solved, n_walkers)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::satsolver_check_solution`]; synchronize before reading
