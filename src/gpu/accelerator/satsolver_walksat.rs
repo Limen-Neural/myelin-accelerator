@@ -47,8 +47,13 @@ macro_rules! walksat_operation {
                 kernel, [assignment.len(), scores.len(), clauses.len()],
                 [n_walkers, n_vars, n_clauses, clause_len],
             )?;
+            self.require_buffer_contexts(&[
+                assignment.allocation_context(), scores.allocation_context(), clauses.allocation_context(),
+            ])?;
             let func = self.kernels()?.get_function(kernel)?;
             let stream = self.ready_stream()?;
+            assignment.prepare_write(stream)?;
+            scores.prepare_write(stream)?;
             let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
             // SAFETY: both entries use the pointer and scalar types below in
@@ -62,7 +67,7 @@ macro_rules! walksat_operation {
                 ))
                 .map_err(|e| Self::launch_error(kernel, e))?;
             }
-            Ok(())
+            assignment.record_write(stream).and(scores.record_write(stream))
         }
     };
 }
@@ -130,8 +135,11 @@ impl GpuAccelerator {
             return Ok(());
         }
 
+        self.require_buffer_contexts(&[scores.allocation_context(), solved.allocation_context()])?;
         let func = self.kernels()?.get_function("satsolver_check_solution")?;
         let stream = self.ready_stream()?;
+        scores.wait_for_write(stream)?;
+        solved.prepare_write(stream)?;
         let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
         // SAFETY: the CUDA entry is `(const i32* scores, u8* solved,
@@ -146,7 +154,7 @@ impl GpuAccelerator {
             ))
             .map_err(|e| Self::launch_error("satsolver_check_solution", e))?;
         }
-        Ok(())
+        solved.record_write(stream)
     }
 }
 

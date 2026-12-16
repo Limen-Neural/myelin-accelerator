@@ -259,6 +259,17 @@ impl GpuAccelerator {
             .require_current()
     }
 
+    fn require_buffer_contexts(&self, contexts: &[Option<usize>]) -> GpuResult<()> {
+        self.require_context_current()?;
+        let owner = self._ctx.as_ref().expect("current context")._ctx.as_raw() as usize;
+        if contexts.iter().flatten().any(|&ctx| ctx != owner) {
+            return Err(GpuError::invalid_input(
+                "buffer belongs to a different CUDA context",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn ptx_launch_error(
         kernel_name: &str,
         shape: LaunchShape,

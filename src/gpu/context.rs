@@ -140,7 +140,7 @@ impl GpuContext {
             .map_err(|e| GpuError::CudaError(format!("get_current: {e:?}")))?;
         if current.get_inner() != self._ctx.as_raw() {
             return Err(GpuError::CudaError(
-                "accelerator context must be current for scratch-buffer work".into(),
+                "accelerator context must be current".into(),
             ));
         }
         Ok(())

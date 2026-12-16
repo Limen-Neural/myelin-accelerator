@@ -31,6 +31,25 @@ fn caller_context() -> Context {
 }
 
 #[test]
+#[ignore] // requires GPU
+fn public_reset_rejects_a_foreign_allocation_with_accelerator_current() {
+    let gpu = GpuAccelerator::require_gpu().unwrap();
+    let primary = CurrentContext::get_current().unwrap();
+    let other = caller_context();
+    let mut foreign = GpuBuffer::from_slice(&[1.0f32]).unwrap();
+    CurrentContext::set_current(&primary).unwrap();
+    let result = gpu.reset_membrane(&mut foreign, 0.0);
+    CurrentContext::set_current(&other).unwrap();
+    drop(foreign);
+    drop(other);
+    CurrentContext::set_current(&primary).unwrap();
+    assert!(matches!(
+        result,
+        Err(myelin_accelerator::GpuError::InvalidInput(_))
+    ));
+}
+
+#[test]
 #[ignore] // requires GPU + driver ≥ 570
 fn construct_and_immediate_drop() {
     drop(GpuAccelerator::require_gpu().unwrap());

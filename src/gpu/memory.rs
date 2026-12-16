@@ -6,12 +6,18 @@
 // ════════════════════════════════════════════════════════════════════
 
 use crate::gpu::error::{GpuError, GpuResult};
+use cust::context::ContextHandle;
+use cust::context::legacy::CurrentContext;
+use cust::event::{Event, EventFlags};
 use cust::memory::{CopyDestination, DeviceBuffer};
 use cust::stream::Stream;
 
 /// Owned device buffer of type `T`.
 pub struct GpuBuffer<T: cust::memory::DeviceCopy> {
     inner: DeviceBuffer<T>,
+    // Identity only. Never reconstruct or own a context from this address.
+    allocation_context: Option<usize>,
+    last_write: Option<(usize, Event)>,
     len: usize,
 }
 
@@ -62,10 +68,60 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
     pub fn from_slice(data: &[T]) -> GpuResult<Self> {
         let inner = DeviceBuffer::from_slice(data)
             .map_err(|e| GpuError::MemoryError(format!("from_slice: {e:?}")))?;
+        let allocation_context = if data.is_empty() {
+            None
+        } else {
+            let ctx = CurrentContext::get_current()
+                .map_err(|e| GpuError::CudaError(format!("allocation context: {e:?}")))?;
+            Some(ctx.get_inner() as usize)
+        };
         Ok(Self {
             inner,
+            allocation_context,
+            last_write: None,
             len: data.len(),
         })
+    }
+
+    pub(crate) fn allocation_context(&self) -> Option<usize> {
+        self.allocation_context
+    }
+
+    // WalkSAT mutates a walker across multiple scans. A Rust borrow ends at
+    // enqueue, so join the last write when moving the buffer to another stream.
+    pub(crate) fn wait_for_write(&self, stream: &Stream) -> GpuResult<()> {
+        if let Some((previous, event)) = &self.last_write
+            && *previous != stream.as_inner() as usize
+        {
+            event
+                .synchronize()
+                .map_err(|e| GpuError::CudaError(format!("wait for write: {e:?}")))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_write(&mut self, stream: &Stream) -> GpuResult<()> {
+        self.wait_for_write(stream)?;
+        if self.last_write.is_none() {
+            let id = stream.as_inner() as usize;
+            let event = Event::new(EventFlags::DISABLE_TIMING)
+                .map_err(|e| GpuError::CudaError(format!("create write event: {e:?}")))?;
+            self.last_write = Some((id, event));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_write(&mut self, stream: &Stream) -> GpuResult<()> {
+        let (previous, event) = self.last_write.as_mut().expect("write was prepared");
+        if let Err(error) = event.record(stream) {
+            // Do not leave untracked work on the stream if recording failed.
+            stream
+                .synchronize()
+                .map_err(|e| GpuError::CudaError(format!("drain write: {e:?}")))?;
+            return Err(GpuError::CudaError(format!("record write: {error:?}")));
+        }
+        *previous = stream.as_inner() as usize;
+        Ok(())
     }
 
     /// Download device data into a freshly-allocated `Vec<T>`.

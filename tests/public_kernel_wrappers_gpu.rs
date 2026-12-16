@@ -304,6 +304,47 @@ fn walksat_public_wrappers_produce_valid_states() {
     }
 }
 
+#[test]
+#[ignore] // requires GPU
+fn walksat_step_flips_a_forced_literal_across_streams() {
+    let first = GpuAccelerator::require_gpu().unwrap();
+    let second = GpuAccelerator::require_gpu().unwrap();
+    let positive = GpuBuffer::from_slice(&[0i32]).unwrap();
+    let negative = GpuBuffer::from_slice(&[1i32]).unwrap();
+    for enqueue in [false, true] {
+        let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
+        let mut scores = GpuBuffer::from_slice(&[1i32]).unwrap();
+        run_wrapper!(
+            first,
+            enqueue,
+            satsolver_step,
+            satsolver_step_async,
+            &mut assignment,
+            &mut scores,
+            &positive,
+            1,
+            1,
+            1,
+            1,
+            18
+        )
+        .unwrap();
+        assert_eq!(assignment.to_vec().unwrap(), [1]);
+        assert_eq!(scores.to_vec().unwrap(), [0]);
+
+        // The second stream must see the first stream's flip back to zero.
+        first
+            .satsolver_step_async(&mut assignment, &mut scores, &negative, 1, 1, 1, 1, 19)
+            .unwrap();
+        second
+            .satsolver_step(&mut assignment, &mut scores, &positive, 1, 1, 1, 1, 20)
+            .unwrap();
+        first.synchronize().unwrap();
+        assert_eq!(assignment.to_vec().unwrap(), [1]);
+        assert_eq!(scores.to_vec().unwrap(), [0]);
+    }
+}
+
 fn check_walksat(enqueue: bool) {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let (walkers, vars, width) = (4usize, 3usize, 2usize);

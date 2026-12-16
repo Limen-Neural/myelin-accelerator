@@ -53,6 +53,11 @@ impl GpuAccelerator {
             return Ok(());
         };
 
+        self.require_buffer_contexts(&[
+            queries.allocation_context(),
+            keys.allocation_context(),
+            out.allocation_context(),
+        ])?;
         let func = self.kernels()?.get_function("cosine_similarity_batched")?;
         let stream = self.ready_stream()?;
 
@@ -64,7 +69,7 @@ impl GpuAccelerator {
             // Launch uses one 32-thread block per pair and a legal grid Y.
             // Buffers remain alive until synchronization.
             let launch_result = unsafe {
-                let chunk_queries = queries.as_device_ptr().add(query_start * dim);
+                let chunk_queries = queries.as_device_ptr().wrapping_add(query_start * dim);
                 let chunk_out = out.as_device_ptr().add(query_start * n_keys);
                 launch!(func<<<(dims.n_keys_u32, chunk_len as u32, 1), COSINE_BATCHED_BLOCK_SIZE, 0, stream>>>(
                     chunk_queries,
@@ -133,6 +138,12 @@ impl GpuAccelerator {
             return Ok(());
         };
 
+        self.require_buffer_contexts(&[
+            queries.allocation_context(),
+            keys.allocation_context(),
+            similarities.allocation_context(),
+            top_k_indices.allocation_context(),
+        ])?;
         let func = self.kernels()?.get_function("cosine_similarity_top_k")?;
         let stream = self.ready_stream()?;
 

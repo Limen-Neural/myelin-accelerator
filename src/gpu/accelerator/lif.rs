@@ -1,7 +1,7 @@
 // Copyright 2026 Raul Montoya Cardenas
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::GpuAccelerator;
+use super::{GpuAccelerator, LaunchShape};
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
 use crate::{LifState, WeightedInput};
@@ -36,8 +36,13 @@ impl GpuAccelerator {
         Self::expect_len("input_current", input_current.len(), n_neurons)?;
         let n_neurons_i32 =
             validate_lif_state("lif_step", n_neurons, refractory.len(), spikes_out.len())?;
+        self.require_buffer_contexts(&[
+            membrane.allocation_context(),
+            refractory.allocation_context(),
+            spikes_out.allocation_context(),
+            input_current.allocation_context(),
+        ])?;
         if n_neurons == 0 {
-            self.require_ready()?;
             return Ok(());
         }
 
@@ -107,7 +112,13 @@ impl GpuAccelerator {
         let n_inputs_i32 = kernel_dimension("lif_step_weighted", "n_inputs", n_inputs)?;
         let weight_elements = matrix_elements("lif_step_weighted weights", n_neurons, n_inputs)?;
         Self::expect_len("weights", weights.len(), weight_elements)?;
-        self.require_ready()?;
+        self.require_buffer_contexts(&[
+            membrane.allocation_context(),
+            refractory.allocation_context(),
+            spikes_out.allocation_context(),
+            weights.allocation_context(),
+            input_spikes.allocation_context(),
+        ])?;
         if n_neurons == 0 {
             return Ok(());
         }
@@ -183,6 +194,7 @@ impl GpuAccelerator {
     ) -> GpuResult<()> {
         let n_neurons = rates.len();
         Self::expect_len("spikes", spikes.len(), n_neurons)?;
+        self.require_buffer_contexts(&[rates.allocation_context(), spikes.allocation_context()])?;
         self.launch_neuron_update(
             "spike_rate",
             n_neurons,
@@ -216,6 +228,7 @@ impl GpuAccelerator {
         v_reset: f32,
     ) -> GpuResult<()> {
         let n_neurons = membrane.len();
+        self.require_buffer_contexts(&[membrane.allocation_context()])?;
         self.launch_neuron_update(
             "reset_membrane",
             n_neurons,
@@ -252,7 +265,18 @@ impl GpuAccelerator {
         }
         let func = self.kernels()?.get_function(name)?;
         let grid = Self::ceil_div_u32(count as u32, LIF_BLOCK_SIZE);
-        launch(func, self.ready_stream()?, grid, count).map_err(|e| Self::launch_error(name, e))
+        launch(func, self.ready_stream()?, grid, count).map_err(|e| {
+            Self::ptx_launch_error(
+                name,
+                LaunchShape {
+                    grid,
+                    block: LIF_BLOCK_SIZE,
+                    shared_mem: 0,
+                },
+                Some(count as usize),
+                e,
+            )
+        })
     }
 }
 
