@@ -3317,6 +3317,7 @@ mod tests {
     fn enforced_comparison_rejects_duplicate_baseline_case_names() {
         let dir = temp_dir("duplicate-baseline");
         let baseline_path = dir.join("baseline.manifest.json");
+        let unique = manifest_case("unique", "variant-c", 512, 100.0);
         let baseline = BenchmarkManifest::new(
             myelin_accelerator::bench::RunTiming {
                 warmup: 1,
@@ -3326,6 +3327,7 @@ mod tests {
             vec![
                 manifest_case("duplicate", "variant-a", 128, 100.0),
                 manifest_case("duplicate", "variant-b", 256, 100.0),
+                unique.clone(),
             ],
         );
         std::fs::write(
@@ -3341,12 +3343,14 @@ mod tests {
             enforce_budget: true,
             budget: RegressionBudget::default(),
         };
-        let current = vec![manifest_case("duplicate", "variant-a", 128, 100.0)];
+        let current = vec![manifest_case("duplicate", "variant-a", 128, 100.0), unique];
 
         assert_eq!(compare_cases_with_baseline(&current, &config), 1);
         let report = comparison_json(&config.output_prefix);
         assert_eq!(report["gate_passed"], false);
         assert!(rejection_reasons(&report).contains(&"duplicate_baseline_name"));
+        assert_eq!(report["cases"].as_array().expect("cases").len(), 1);
+        assert_eq!(report["cases"][0]["name"], "unique");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3355,13 +3359,14 @@ mod tests {
         let dir = temp_dir("duplicate-current");
         let baseline_path = dir.join("baseline.manifest.json");
         let baseline_case = manifest_case("duplicate", "variant-a", 128, 100.0);
+        let unique = manifest_case("unique", "variant-c", 512, 100.0);
         let baseline = BenchmarkManifest::new(
             myelin_accelerator::bench::RunTiming {
                 warmup: 1,
                 samples: 8,
                 seed: None,
             },
-            vec![baseline_case.clone()],
+            vec![baseline_case.clone(), unique.clone()],
         );
         std::fs::write(
             &baseline_path,
@@ -3376,12 +3381,14 @@ mod tests {
             enforce_budget: true,
             budget: RegressionBudget::default(),
         };
-        let current = vec![baseline_case.clone(), baseline_case];
+        let current = vec![baseline_case.clone(), baseline_case, unique];
 
         assert_eq!(compare_cases_with_baseline(&current, &config), 1);
         let report = comparison_json(&config.output_prefix);
         assert_eq!(report["gate_passed"], false);
         assert!(rejection_reasons(&report).contains(&"duplicate_current_name"));
+        assert_eq!(report["cases"].as_array().expect("cases").len(), 1);
+        assert_eq!(report["cases"][0]["name"], "unique");
         let _ = std::fs::remove_dir_all(dir);
     }
 
