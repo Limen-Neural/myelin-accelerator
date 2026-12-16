@@ -260,6 +260,7 @@ impl GpuAccelerator {
     }
 
     fn require_buffer_contexts(&self, contexts: &[Option<usize>]) -> GpuResult<()> {
+        self.require_ready()?;
         self.require_context_current()?;
         let owner = self._ctx.as_ref().expect("current context")._ctx.as_raw() as usize;
         if contexts.iter().flatten().any(|&ctx| ctx != owner) {
@@ -603,6 +604,46 @@ mod tests {
         assert!(report.device_available);
         assert!(report.gpu_usable());
         assert_eq!(report.selected_backend, Backend::Cuda);
+    }
+
+    #[test]
+    #[ignore] // requires GPU
+    fn empty_launches_reject_retained_context_without_modules() {
+        let mut acc = GpuAccelerator::require_gpu().unwrap();
+        drop(acc.modules.take());
+        let reason = FallbackReason::KernelSpecializationUnavailable;
+        acc.capabilities.fallback = Some(FallbackRecord::cpu(reason, "missing modules"));
+        let input = GpuBuffer::from_slice(&[]).unwrap();
+        let mut membrane = GpuBuffer::alloc(0).unwrap();
+        let mut refractory = GpuBuffer::alloc(0).unwrap();
+        let mut spikes_out = GpuBuffer::alloc(0).unwrap();
+        let state = LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes_out,
+        };
+        let error = acc.lif_step_async(state, &input).unwrap_err();
+        assert_eq!(error.fallback_reason(), Some(reason));
+        let error = acc
+            .lif_step_weighted(
+                LifState {
+                    membrane: &mut membrane,
+                    refractory: &mut refractory,
+                    spikes_out: &mut spikes_out,
+                },
+                WeightedInput {
+                    weights: &input,
+                    input_spikes: &input,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.fallback_reason(), Some(reason));
+        let scores = GpuBuffer::alloc(0).unwrap();
+        let mut solved = GpuBuffer::alloc(0).unwrap();
+        let error = acc
+            .satsolver_check_solution(&scores, &mut solved, 0)
+            .unwrap_err();
+        assert_eq!(error.fallback_reason(), Some(reason));
     }
 
     #[test]

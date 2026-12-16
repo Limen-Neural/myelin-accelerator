@@ -52,7 +52,11 @@ macro_rules! walksat_operation {
             ])?;
             let func = self.kernels()?.get_function(kernel)?;
             let stream = self.ready_stream()?;
-            assignment.prepare_write(stream)?;
+            // A zero-width assignment has no device storage and can outlive
+            // this CUDA context. Never attach an event for an unused row.
+            if n_vars != 0 {
+                assignment.prepare_write(stream)?;
+            }
             scores.prepare_write(stream)?;
             let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
@@ -67,7 +71,11 @@ macro_rules! walksat_operation {
                 ))
                 .map_err(|e| Self::launch_error(kernel, e))?;
             }
-            assignment.record_write(stream).and(scores.record_write(stream))
+            let score_write = scores.record_write(stream);
+            if n_vars != 0 {
+                assignment.record_write(stream)?;
+            }
+            score_write
         }
     };
 }

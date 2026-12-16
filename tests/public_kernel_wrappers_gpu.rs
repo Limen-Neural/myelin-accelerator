@@ -445,3 +445,19 @@ fn check_solution_flags(
         Err(GpuError::InvalidInput(_))
     ));
 }
+
+#[test]
+#[ignore] // requires GPU
+fn empty_assignment_survives_accelerator_recreation() {
+    let mut assignment = GpuBuffer::<u8>::alloc(0).unwrap();
+    for seed in [1, 2] {
+        let acc = GpuAccelerator::require_gpu().unwrap();
+        let mut scores = GpuBuffer::from_slice(&[99i32]).unwrap();
+        let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
+        acc.satsolver_init(&mut assignment, &mut scores, &clauses, 1, 0, 1, 1, seed)
+            .unwrap();
+        acc.satsolver_step(&mut assignment, &mut scores, &clauses, 1, 0, 1, 1, seed)
+            .unwrap();
+        assert_eq!(scores.to_vec().unwrap(), [1]);
+    }
+}
