@@ -215,6 +215,10 @@ launch with `cust`, but the stable methods above are preferred for shared
 consumer behavior because they encode dimension checks, launch geometry, and
 dynamic shared-memory requirements in Rust.
 
+The f16 C shim exports `myelin_launch_gif_step_weighted_f16_v2`. The versioned
+symbol prevents a linker from binding the extended dynamics arguments to a
+legacy launch stub. Recompile direct C callers with `cu/myelin_shim.cuh`.
+
 ### Device kernels currently registered (`KernelModule::load`)
 
 The inventory below reflects the post-GH #35 tree. It has 24 symbols in the

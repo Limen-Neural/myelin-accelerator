@@ -16,7 +16,7 @@ use cust::stream::Stream;
 use std::ffi::c_void;
 
 unsafe extern "C" {
-    fn myelin_launch_gif_step_weighted_f16(
+    fn myelin_launch_gif_step_weighted_f16_v2(
         stream: *mut c_void,
         grid_x: u32,
         block_x: u32,
@@ -81,7 +81,7 @@ pub fn launch_gif_step_weighted_f16(launch: GifF16Launch<'_>) -> GpuResult<()> {
     } = launch;
     dynamics.validate().map_err(GpuError::invalid_input)?;
     let code = unsafe {
-        myelin_launch_gif_step_weighted_f16(
+        myelin_launch_gif_step_weighted_f16_v2(
             stream.as_inner().cast::<c_void>(),
             grid_x,
             block_x,
@@ -112,7 +112,7 @@ pub fn launch_gif_step_weighted_f16(launch: GifF16Launch<'_>) -> GpuResult<()> {
         Ok(())
     } else {
         let gpu_error = GpuError::LaunchFailed(format!(
-            "myelin_launch_gif_step_weighted_f16 failed with CUDA runtime error code {code}"
+            "myelin_launch_gif_step_weighted_f16_v2 failed with CUDA runtime error code {code}"
         ));
         report_launch_failure(LaunchFailure {
             kernel_name: "gif_step_weighted_f16".to_string(),

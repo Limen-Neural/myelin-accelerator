@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-int myelin_launch_gif_step_weighted_f16(
+int myelin_launch_gif_step_weighted_f16_v2(
     void* stream,
     unsigned int grid_x,
     unsigned int block_x,
