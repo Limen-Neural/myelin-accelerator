@@ -285,27 +285,24 @@ impl GpuAccelerator {
         lif_reset: f32,
         lif_refractory_ticks: u32,
     ) -> GpuResult<()> {
-        if !lif_reset.is_finite() {
-            return Err(GpuError::invalid_input(
-                "lif_step_weighted_per_neuron: lif_reset must be finite",
-            ));
-        }
+        let (n_neurons_i32, n_inputs_i32) = validate_per_neuron_step(&state, &input, &parameters)?;
+        let LifState {
+            membrane,
+            refractory,
+            spikes_out,
+        } = state;
+        let WeightedInput {
+            weights,
+            input_spikes,
+        } = input;
+        let PerNeuronDynamics {
+            decay,
+            threshold,
+            reset: lif_reset,
+            refractory_ticks: lif_refractory_ticks,
+        } = parameters;
         let n_neurons = membrane.len();
         let n_inputs = input_spikes.len();
-        for (name, len) in [
-            ("decay", decay.len()),
-            ("threshold", threshold.len()),
-            ("refractory", refractory.len()),
-            ("spikes_out", spikes_out.len()),
-        ] {
-            Self::expect_len(name, len, n_neurons)?;
-        }
-        let n_neurons_i32 =
-            kernel_dimension("lif_step_weighted_per_neuron", "n_neurons", n_neurons)?;
-        let n_inputs_i32 = kernel_dimension("lif_step_weighted_per_neuron", "n_inputs", n_inputs)?;
-        let weight_elements =
-            matrix_elements("lif_step_weighted_per_neuron weights", n_neurons, n_inputs)?;
-        Self::expect_len("weights", weights.len(), weight_elements)?;
         self.require_ready()?;
         if n_neurons == 0 {
             return Ok(());
@@ -465,6 +462,33 @@ impl GpuAccelerator {
             lif_failure(name, grid, update.count, 0),
         )
     }
+}
+
+fn validate_per_neuron_step(
+    state: &LifState<'_>,
+    input: &WeightedInput<'_>,
+    parameters: &PerNeuronDynamics<'_>,
+) -> GpuResult<(i32, i32)> {
+    const OPERATION: &str = "lif_step_weighted_per_neuron";
+    if !parameters.reset.is_finite() {
+        return Err(GpuError::invalid_input(
+            "lif_step_weighted_per_neuron: lif_reset must be finite",
+        ));
+    }
+    let neurons = state.membrane.len();
+    let inputs = input.input_spikes.len();
+    GpuAccelerator::expect_len("decay", parameters.decay.len(), neurons)?;
+    GpuAccelerator::expect_len("threshold", parameters.threshold.len(), neurons)?;
+    let height = validate_lif_state(
+        OPERATION,
+        neurons,
+        state.refractory.len(),
+        state.spikes_out.len(),
+    )?;
+    let width = kernel_dimension(OPERATION, "n_inputs", inputs)?;
+    let elements = matrix_elements("lif_step_weighted_per_neuron weights", neurons, inputs)?;
+    GpuAccelerator::expect_len("weights", input.weights.len(), elements)?;
+    Ok((height, width))
 }
 
 fn validate_weighted_inputs(neurons: usize, inputs: usize, weights: usize) -> GpuResult<i32> {
