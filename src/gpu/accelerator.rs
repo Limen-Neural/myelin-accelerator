@@ -28,7 +28,7 @@ pub(crate) mod ternary;
 
 /// Owns CUDA resources whose explicit teardown is implemented in `Drop`.
 ///
-/// `KernelModule` and `GpuBuffer` do not retain a context. Every CUDA-owning
+/// Kernel modules rely on the accelerator context. Every CUDA-owning
 /// field added here must be handled in `Drop`, while our context is current,
 /// before restoring the caller binding and releasing `_ctx`. Keep `_ctx` last
 /// as a defensive lifetime backstop; field order alone is not the teardown.
@@ -272,7 +272,7 @@ impl GpuAccelerator {
         self.require_context_current()?;
         let owner = self._ctx.as_ref().expect("current context")._ctx.as_raw() as usize;
         let buffers: Vec<_> = buffers.into_iter().flatten().collect();
-        if buffers.iter().any(|buffer| buffer.context != owner) {
+        if buffers.iter().any(|buffer| buffer.context != Some(owner)) {
             return Err(GpuError::invalid_input(
                 "buffer belongs to a different CUDA context",
             ));
@@ -672,7 +672,34 @@ mod tests {
 
     #[test]
     #[ignore] // requires GPU
-    fn sat_consumers_observe_a_forced_flip_on_another_stream() {
+    fn extraction_observes_a_forced_flip_on_another_stream() {
+        if forced_blocking() {
+            return;
+        }
+        let writer = GpuAccelerator::require_gpu().unwrap();
+        let reader = GpuAccelerator::require_gpu().unwrap();
+        let mut scores = GpuBuffer::from_slice(&[1i32]).unwrap();
+        let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
+        let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
+        let walker = GpuBuffer::from_slice(&[0i32]).unwrap();
+        let mut extracted = GpuBuffer::alloc(1).unwrap();
+        let release = gate_stream(&writer);
+        writer
+            .satsolver_step_async(&mut assignment, &mut scores, &clauses, 1, 1, 1, 1, 7)
+            .unwrap();
+        reader
+            .satsolver_extract_async(&assignment, &walker, &mut extracted, 1, 1)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release.send(()).unwrap();
+        reader.synchronize().unwrap();
+        writer.synchronize().unwrap();
+        assert_eq!(extracted.to_vec().unwrap(), [1]);
+    }
+
+    #[test]
+    #[ignore] // requires GPU
+    fn reduction_observes_a_forced_flip_on_another_stream() {
         if forced_blocking() {
             return;
         }
@@ -682,7 +709,6 @@ mod tests {
         let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
         let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
         let mut walker = GpuBuffer::from_slice(&[0i32]).unwrap();
-        let mut extracted = GpuBuffer::alloc(1).unwrap();
         let mut flags = GpuBuffer::alloc(1).unwrap();
         let mut best = GpuBuffer::alloc(1).unwrap();
         // Allocate reduction scratch before gating a stream. The first
@@ -707,9 +733,6 @@ mod tests {
             .satsolver_step_async(&mut assignment, &mut scores, &clauses, 1, 1, 1, 1, 7)
             .unwrap();
         reader
-            .satsolver_extract_async(&assignment, &walker, &mut extracted, 1, 1)
-            .unwrap();
-        reader
             .satsolver_aux_reduce_best_async(
                 &assignment,
                 &mut flags,
@@ -723,10 +746,10 @@ mod tests {
                 1,
             )
             .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
         release.send(()).unwrap();
         reader.synchronize().unwrap();
         writer.synchronize().unwrap();
-        assert_eq!(extracted.to_vec().unwrap(), [1]);
         assert_eq!(flags.to_vec().unwrap(), [1]);
         assert_eq!(best.to_vec().unwrap(), [0]);
     }

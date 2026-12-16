@@ -259,3 +259,18 @@ fn drop_restores_no_current_context() {
     drop(gpu);
     assert!(current().is_null());
 }
+
+#[test]
+#[ignore] // requires GPU
+fn primary_buffer_outlives_its_creating_accelerator() {
+    let mut membrane = {
+        let _first = GpuAccelerator::require_gpu().unwrap();
+        GpuBuffer::from_slice(&[1.0f32]).unwrap()
+    };
+    let second = GpuAccelerator::require_gpu().unwrap();
+    assert_eq!(membrane.to_vec().unwrap(), [1.0]);
+    second.reset_membrane(&mut membrane, 0.25).unwrap();
+    assert_eq!(membrane.to_vec().unwrap(), [0.25]);
+    drop(second);
+    assert_eq!(membrane.to_vec().unwrap(), [0.25]);
+}

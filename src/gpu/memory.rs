@@ -6,8 +6,8 @@
 // ════════════════════════════════════════════════════════════════════
 
 use crate::gpu::error::{GpuError, GpuResult};
-use cust::context::ContextHandle;
 use cust::context::legacy::CurrentContext;
+use cust::context::{Context, ContextHandle};
 use cust::event::{Event, EventFlags};
 use cust::memory::{CopyDestination, DeviceBuffer};
 use cust::stream::{Stream, StreamWaitEventFlags};
@@ -46,7 +46,7 @@ impl StreamAccess<'_> {
 }
 
 pub(crate) struct BufferUse<'a> {
-    pub(crate) context: usize,
+    pub(crate) context: Option<usize>,
     access: &'a Mutex<Access>,
 }
 
@@ -120,13 +120,37 @@ impl<'a> LaunchAccess<'a> {
     }
 }
 
-/// Owned device buffer of type `T`.
+enum AllocationContext {
+    Primary(Context),
+    Foreign,
+}
+
+impl AllocationContext {
+    fn retain_current() -> GpuResult<Self> {
+        let error = |e| GpuError::CudaError(format!("allocation context: {e:?}"));
+        let current = CurrentContext::get_current().map_err(error)?;
+        let device = cust::context::CurrentContext::get_device().map_err(error)?;
+        // Context::new retains the primary context and makes it current.
+        // Restore a caller-owned legacy binding before allocating in it.
+        let primary = Context::new(device).map_err(error)?;
+        if primary.as_raw() == current.get_inner() {
+            Ok(Self::Primary(primary))
+        } else {
+            CurrentContext::set_current(&current).map_err(error)?;
+            Ok(Self::Foreign)
+        }
+    }
+}
+
+/// Owned device buffer of type `T`. Nonempty primary-context allocations
+/// retain their context until the allocation and dependency events are freed.
+/// Legacy contexts remain caller-owned and are rejected by tracked launches.
 pub struct GpuBuffer<T: cust::memory::DeviceCopy> {
     inner: DeviceBuffer<T>,
-    // Identity only. Never reconstruct or own a context from this address.
-    allocation_context: Option<usize>,
     access: Mutex<Access>,
     len: usize,
+    // Drop after both the device allocation and any recorded event.
+    allocation_context: Option<AllocationContext>,
 }
 
 impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
@@ -174,15 +198,13 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
     /// The resulting buffer has `data.len()` elements holding exactly the
     /// uploaded values. `from_slice(&[])` succeeds and yields an empty buffer.
     pub fn from_slice(data: &[T]) -> GpuResult<Self> {
-        let inner = DeviceBuffer::from_slice(data)
-            .map_err(|e| GpuError::MemoryError(format!("from_slice: {e:?}")))?;
         let allocation_context = if std::mem::size_of_val(data) == 0 {
             None
         } else {
-            let ctx = CurrentContext::get_current()
-                .map_err(|e| GpuError::CudaError(format!("allocation context: {e:?}")))?;
-            Some(ctx.get_inner() as usize)
+            Some(AllocationContext::retain_current()?)
         };
+        let inner = DeviceBuffer::from_slice(data)
+            .map_err(|e| GpuError::MemoryError(format!("from_slice: {e:?}")))?;
         Ok(Self {
             inner,
             allocation_context,
@@ -196,8 +218,11 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
     }
 
     pub(crate) fn usage(&self) -> Option<BufferUse<'_>> {
-        self.allocation_context.map(|context| BufferUse {
-            context,
+        self.allocation_context.as_ref().map(|context| BufferUse {
+            context: match context {
+                AllocationContext::Primary(owner) => Some(owner.as_raw() as usize),
+                AllocationContext::Foreign => None,
+            },
             access: &self.access,
         })
     }
