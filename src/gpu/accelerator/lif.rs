@@ -3,12 +3,18 @@
 
 use super::{GpuAccelerator, LaunchShape};
 use crate::gpu::error::{GpuError, GpuResult};
-use crate::gpu::memory::GpuBuffer;
+use crate::gpu::memory::{BufferUse, GpuBuffer};
 use crate::{LifState, WeightedInput};
 use cust::launch;
 
 const LIF_BLOCK_SIZE: u32 = 256;
 const DEFAULT_DYNAMIC_SHARED_MEM_BYTES: u32 = 48 * 1024;
+
+struct NeuronUpdate<'a, const N: usize> {
+    name: &'static str,
+    count: usize,
+    buffers: [Option<BufferUse<'a>>; N],
+}
 
 impl GpuAccelerator {
     /// One fixed-dynamics LIF tick with pre-summed external current.
@@ -68,19 +74,7 @@ impl GpuAccelerator {
                 n_neurons_i32,
             ))
         };
-        access.finish(result, |e| {
-            Self::ptx_launch_error(
-                "lif_step",
-                LaunchShape {
-                    grid,
-                    grid_y: 1,
-                    block: LIF_BLOCK_SIZE,
-                    shared_mem: 0,
-                },
-                Some(n_neurons),
-                e,
-            )
-        })
+        access.finish(result, lif_failure("lif_step", grid, n_neurons, 0))
     }
 
     /// One fixed-dynamics LIF tick with a row-major synaptic weight matrix.
@@ -165,19 +159,10 @@ impl GpuAccelerator {
                 n_inputs_i32,
             ))
         };
-        access.finish(result, |e| {
-            Self::ptx_launch_error(
-                "lif_step_weighted",
-                LaunchShape {
-                    grid,
-                    grid_y: 1,
-                    block: LIF_BLOCK_SIZE,
-                    shared_mem: shared_bytes,
-                },
-                Some(n_neurons),
-                e,
-            )
-        })
+        access.finish(
+            result,
+            lif_failure("lif_step_weighted", grid, n_neurons, shared_bytes),
+        )
     }
 
     fn weighted_lif_kernel(
@@ -222,11 +207,12 @@ impl GpuAccelerator {
     ) -> GpuResult<()> {
         let n_neurons = rates.len();
         Self::expect_len("spikes", spikes.len(), n_neurons)?;
-        let access = self.prepare_launch(n_neurons, [rates.usage(), spikes.usage()])?;
         self.launch_neuron_update(
-            access,
-            "spike_rate",
-            n_neurons,
+            NeuronUpdate {
+                name: "spike_rate",
+                count: n_neurons,
+                buffers: [rates.usage(), spikes.usage()],
+            },
             |func, stream, grid, n_neurons_i32| {
                 // SAFETY: the CUDA entry is `(float* rates, const float* spikes,
                 // int n_neurons, float alpha)`. Both arrays contain at least
@@ -257,11 +243,12 @@ impl GpuAccelerator {
         v_reset: f32,
     ) -> GpuResult<()> {
         let n_neurons = membrane.len();
-        let access = self.prepare_launch(n_neurons, [membrane.usage()])?;
         self.launch_neuron_update(
-            access,
-            "reset_membrane",
-            n_neurons,
+            NeuronUpdate {
+                name: "reset_membrane",
+                count: n_neurons,
+                buffers: [membrane.usage()],
+            },
             |func, stream, grid, n_neurons_i32| {
                 // SAFETY: the CUDA entry is `(float* membrane, int n_neurons,
                 // float v_reset)`. The buffer contains `n_neurons` elements, the grid
@@ -277,11 +264,10 @@ impl GpuAccelerator {
             },
         )
     }
-    fn launch_neuron_update(
+
+    fn launch_neuron_update<const N: usize>(
         &self,
-        access: crate::gpu::memory::LaunchAccess<'_>,
-        name: &'static str,
-        count: usize,
+        update: NeuronUpdate<'_, N>,
         launch: impl FnOnce(
             cust::function::Function<'_>,
             &cust::stream::Stream,
@@ -289,27 +275,34 @@ impl GpuAccelerator {
             i32,
         ) -> cust::error::CudaResult<()>,
     ) -> GpuResult<()> {
-        let count = kernel_dimension(name, "n_neurons", count)?;
-        self.require_ready()?;
+        let name = update.name;
+        let count = kernel_dimension(name, "n_neurons", update.count)?;
+        let access = self.prepare_launch(update.count, update.buffers)?;
         if count == 0 {
             return Ok(());
         }
         let func = self.kernels()?.get_function(name)?;
         let grid = Self::ceil_div_u32(count as u32, LIF_BLOCK_SIZE);
-        access.finish(launch(func, self.ready_stream()?, grid, count), |e| {
-            Self::ptx_launch_error(
-                name,
-                LaunchShape {
-                    grid_y: 1,
-                    grid,
-                    block: LIF_BLOCK_SIZE,
-                    shared_mem: 0,
-                },
-                Some(count as usize),
-                e,
-            )
-        })
+        access.finish(
+            launch(func, self.ready_stream()?, grid, count),
+            lif_failure(name, grid, update.count, 0),
+        )
     }
+}
+
+fn lif_failure(
+    name: &'static str,
+    grid: u32,
+    neurons: usize,
+    shared_mem: u32,
+) -> impl FnOnce(cust::error::CudaError) -> GpuError {
+    let shape = LaunchShape {
+        grid,
+        grid_y: 1,
+        block: LIF_BLOCK_SIZE,
+        shared_mem,
+    };
+    move |error| GpuAccelerator::ptx_launch_error(name, shape, Some(neurons), error)
 }
 
 fn validate_lif_state(
