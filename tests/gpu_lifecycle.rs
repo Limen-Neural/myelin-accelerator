@@ -38,6 +38,18 @@ fn public_reset_rejects_a_foreign_allocation_with_accelerator_current() {
     let other = caller_context();
     let mut foreign = GpuBuffer::from_slice(&[1.0f32]).unwrap();
     CurrentContext::set_current(&primary).unwrap();
+    let mut empty = GpuBuffer::alloc(0).unwrap();
+    let mut refractory = GpuBuffer::alloc(0).unwrap();
+    let mut spikes_out = GpuBuffer::alloc(0).unwrap();
+    gpu.lif_step_async(
+        myelin_accelerator::LifState {
+            membrane: &mut empty,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes_out,
+        },
+        &foreign,
+    )
+    .unwrap();
     let result = gpu.reset_membrane(&mut foreign, 0.0);
     CurrentContext::set_current(&other).unwrap();
     drop(foreign);

@@ -10,14 +10,46 @@ use cust::context::ContextHandle;
 use cust::context::legacy::CurrentContext;
 use cust::event::{Event, EventFlags};
 use cust::memory::{CopyDestination, DeviceBuffer};
-use cust::stream::Stream;
+use cust::stream::{Stream, StreamWaitEventFlags};
+use std::sync::{Mutex, MutexGuard};
+
+#[derive(Default)]
+enum Access {
+    #[default]
+    Idle,
+    Recorded(usize, Event),
+    Failed,
+}
+
+// Hold the lock until the launch has recorded its completion, including
+// shared score reads. This also orders concurrent readers on separate streams.
+pub(crate) struct StreamAccess<'a> {
+    state: MutexGuard<'a, Access>,
+    stream: &'a Stream,
+}
+
+impl StreamAccess<'_> {
+    pub(crate) fn record(mut self) -> GpuResult<()> {
+        let Access::Recorded(_, event) = &*self.state else {
+            unreachable!("access must have an event")
+        };
+        if let Err(error) = event.record(self.stream) {
+            *self.state = Access::Failed;
+            self.stream
+                .synchronize()
+                .map_err(|e| GpuError::CudaError(format!("drain stream: {e:?}")))?;
+            return Err(GpuError::CudaError(format!("record access: {error:?}")));
+        }
+        Ok(())
+    }
+}
 
 /// Owned device buffer of type `T`.
 pub struct GpuBuffer<T: cust::memory::DeviceCopy> {
     inner: DeviceBuffer<T>,
     // Identity only. Never reconstruct or own a context from this address.
     allocation_context: Option<usize>,
-    last_write: Option<(usize, Event)>,
+    access: Mutex<Access>,
     len: usize,
 }
 
@@ -68,7 +100,7 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
     pub fn from_slice(data: &[T]) -> GpuResult<Self> {
         let inner = DeviceBuffer::from_slice(data)
             .map_err(|e| GpuError::MemoryError(format!("from_slice: {e:?}")))?;
-        let allocation_context = if data.is_empty() {
+        let allocation_context = if std::mem::size_of_val(data) == 0 {
             None
         } else {
             let ctx = CurrentContext::get_current()
@@ -78,7 +110,7 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
         Ok(Self {
             inner,
             allocation_context,
-            last_write: None,
+            access: Mutex::default(),
             len: data.len(),
         })
     }
@@ -87,41 +119,34 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
         self.allocation_context
     }
 
-    // WalkSAT mutates a walker across multiple scans. A Rust borrow ends at
-    // enqueue, so join the last write when moving the buffer to another stream.
-    pub(crate) fn wait_for_write(&self, stream: &Stream) -> GpuResult<()> {
-        if let Some((previous, event)) = &self.last_write
-            && *previous != stream.as_inner() as usize
-        {
-            event
-                .synchronize()
-                .map_err(|e| GpuError::CudaError(format!("wait for write: {e:?}")))?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn prepare_write(&mut self, stream: &Stream) -> GpuResult<()> {
-        self.wait_for_write(stream)?;
-        if self.last_write.is_none() {
-            let id = stream.as_inner() as usize;
+    pub(crate) fn prepare_access<'a>(&'a self, stream: &'a Stream) -> GpuResult<StreamAccess<'a>> {
+        let mut state = self
+            .access
+            .lock()
+            .map_err(|_| GpuError::CudaError("buffer access lock poisoned".into()))?;
+        let id = stream.as_inner() as usize;
+        if !matches!(&*state, Access::Recorded(previous, _) if *previous == id) {
             let event = Event::new(EventFlags::DISABLE_TIMING)
-                .map_err(|e| GpuError::CudaError(format!("create write event: {e:?}")))?;
-            self.last_write = Some((id, event));
+                .map_err(|e| GpuError::CudaError(format!("create access event: {e:?}")))?;
+            // cust consumes the event on wait. Record a replacement immediately
+            // so a later launch failure cannot discard the prior dependency.
+            match std::mem::replace(&mut *state, Access::Failed) {
+                Access::Idle => {}
+                Access::Failed => {
+                    return Err(GpuError::CudaError("buffer dependency unavailable".into()));
+                }
+                Access::Recorded(_, previous) => {
+                    stream
+                        .wait_event(previous, StreamWaitEventFlags::DEFAULT)
+                        .map_err(|e| GpuError::CudaError(format!("enqueue wait: {e:?}")))?;
+                    event
+                        .record(stream)
+                        .map_err(|e| GpuError::CudaError(format!("chain access: {e:?}")))?;
+                }
+            }
+            *state = Access::Recorded(id, event);
         }
-        Ok(())
-    }
-
-    pub(crate) fn record_write(&mut self, stream: &Stream) -> GpuResult<()> {
-        let (previous, event) = self.last_write.as_mut().expect("write was prepared");
-        if let Err(error) = event.record(stream) {
-            // Do not leave untracked work on the stream if recording failed.
-            stream
-                .synchronize()
-                .map_err(|e| GpuError::CudaError(format!("drain write: {e:?}")))?;
-            return Err(GpuError::CudaError(format!("record write: {error:?}")));
-        }
-        *previous = stream.as_inner() as usize;
-        Ok(())
+        Ok(StreamAccess { state, stream })
     }
 
     /// Download device data into a freshly-allocated `Vec<T>`.
@@ -230,4 +255,11 @@ impl GpuBuffer<f32> {
         unsafe { prefix.set_zero_async(stream) }
             .map_err(|e| GpuError::MemoryError(format!("zero_prefix_on: {e:?}")))
     }
+}
+
+#[test]
+fn zero_byte_buffers_have_no_context_owner() {
+    let buffer = GpuBuffer::from_slice(&[()]).unwrap();
+    assert_eq!(buffer.len(), 1);
+    assert_eq!(buffer.allocation_context(), None);
 }

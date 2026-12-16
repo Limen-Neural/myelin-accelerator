@@ -259,6 +259,13 @@ impl GpuAccelerator {
             .require_current()
     }
 
+    fn require_launch_contexts(&self, count: usize, contexts: &[Option<usize>]) -> GpuResult<()> {
+        if count == 0 {
+            return self.require_ready();
+        }
+        self.require_buffer_contexts(contexts)
+    }
+
     fn require_buffer_contexts(&self, contexts: &[Option<usize>]) -> GpuResult<()> {
         self.require_ready()?;
         self.require_context_current()?;

@@ -54,10 +54,9 @@ macro_rules! walksat_operation {
             let stream = self.ready_stream()?;
             // A zero-width assignment has no device storage and can outlive
             // this CUDA context. Never attach an event for an unused row.
-            if n_vars != 0 {
-                assignment.prepare_write(stream)?;
-            }
-            scores.prepare_write(stream)?;
+            let assignment_access = (n_vars != 0)
+                .then(|| assignment.prepare_access(stream)).transpose()?;
+            let score_access = scores.prepare_access(stream)?;
             let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
             // SAFETY: both entries use the pointer and scalar types below in
@@ -71,9 +70,9 @@ macro_rules! walksat_operation {
                 ))
                 .map_err(|e| Self::launch_error(kernel, e))?;
             }
-            let score_write = scores.record_write(stream);
-            if n_vars != 0 {
-                assignment.record_write(stream)?;
+            let score_write = score_access.record();
+            if let Some(access) = assignment_access {
+                access.record()?;
             }
             score_write
         }
@@ -138,8 +137,8 @@ impl GpuAccelerator {
 
         let func = self.kernels()?.get_function("satsolver_check_solution")?;
         let stream = self.ready_stream()?;
-        scores.wait_for_write(stream)?;
-        solved.prepare_write(stream)?;
+        let score_access = scores.prepare_access(stream)?;
+        let solved_access = solved.prepare_access(stream)?;
         let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
         // SAFETY: the CUDA entry is `(const i32* scores, u8* solved,
@@ -154,7 +153,7 @@ impl GpuAccelerator {
             ))
             .map_err(|e| Self::launch_error("satsolver_check_solution", e))?;
         }
-        solved.record_write(stream)
+        score_access.record().and(solved_access.record())
     }
 
     fn validate_solution_buffers(
@@ -170,7 +169,10 @@ impl GpuAccelerator {
         }
         Self::expect_len("scores", scores.len(), n_walkers as usize)?;
         Self::expect_len("solved", solved.len(), n_walkers as usize)?;
-        self.require_buffer_contexts(&[scores.allocation_context(), solved.allocation_context()])
+        self.require_launch_contexts(
+            n_walkers as usize,
+            &[scores.allocation_context(), solved.allocation_context()],
+        )
     }
 }
 
