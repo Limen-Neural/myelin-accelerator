@@ -223,8 +223,10 @@ Link only one CUDA-enabled revision of `myelin-accelerator` into a binary.
 The legacy and v2 shim objects both include `spiking_network.cu` and export
 kernel launch stubs such as `poisson_encode`. Linking both objects can produce
 duplicate symbol errors even though the f16 entry points have distinct names.
-Use `cargo tree -d` to identify duplicate dependencies and align their
-versions or Git revisions before linking.
+Check `cargo tree -d` for duplicate versions. Also compare the package
+sources in `Cargo.lock` or the package IDs in `cargo metadata --format-version 1`
+for distinct Git revisions with the same version number. Align the CUDA-enabled
+dependencies to one revision before linking.
 
 ### Device kernels currently registered (`KernelModule::load`)
 
