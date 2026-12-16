@@ -62,6 +62,54 @@ fn public_reset_rejects_a_foreign_allocation_with_accelerator_current() {
 }
 
 #[test]
+#[ignore] // requires GPU
+fn walksat_checks_only_accessed_foreign_buffers() {
+    let gpu = GpuAccelerator::require_gpu().unwrap();
+    let primary = CurrentContext::get_current().unwrap();
+    let mut scores = GpuBuffer::from_slice(&[99i32]).unwrap();
+    let mut flags = GpuBuffer::from_slice(&[2u8]).unwrap();
+    let mut best = GpuBuffer::alloc(1).unwrap();
+    let mut walker = GpuBuffer::alloc(1).unwrap();
+    let other = caller_context();
+    let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
+    let mut assignment = GpuBuffer::from_slice(&[1u8]).unwrap();
+    CurrentContext::set_current(&primary).unwrap();
+
+    gpu.satsolver_init(&mut assignment, &mut scores, &clauses, 1, 0, 1, 1, 1)
+        .unwrap();
+    gpu.satsolver_aux_reduce_best(
+        &assignment,
+        &mut flags,
+        &scores,
+        &mut best,
+        &mut walker,
+        &clauses,
+        1,
+        0,
+        1,
+        1,
+    )
+    .unwrap();
+    assert_eq!(best.to_vec().unwrap(), [1]);
+    assert_eq!(flags.to_vec().unwrap(), [0]);
+    gpu.satsolver_step(&mut assignment, &mut scores, &clauses, 1, 1, 0, 1, 2)
+        .unwrap();
+    assert_eq!(scores.to_vec().unwrap(), [0]);
+    let init = gpu.satsolver_init(&mut assignment, &mut scores, &clauses, 1, 1, 0, 1, 3);
+    let step = gpu.satsolver_step(&mut assignment, &mut scores, &clauses, 1, 0, 1, 1, 4);
+    CurrentContext::set_current(&other).unwrap();
+    drop((assignment, clauses));
+    drop(other);
+    CurrentContext::set_current(&primary).unwrap();
+    for result in [init, step] {
+        assert!(matches!(
+            result,
+            Err(myelin_accelerator::GpuError::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
 #[ignore] // requires GPU + driver ≥ 570
 fn construct_and_immediate_drop() {
     drop(GpuAccelerator::require_gpu().unwrap());

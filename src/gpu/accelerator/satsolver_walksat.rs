@@ -47,10 +47,14 @@ macro_rules! walksat_operation {
                 kernel, [assignment.len(), scores.len(), clauses.len()],
                 [n_walkers, n_vars, n_clauses, clause_len],
             )?;
+            // Init fills every variable, even without clauses. Step scans
+            // candidate literals even when none can name a valid variable.
+            let init = kernel == "satsolver_init";
+            let has_literals = n_clauses > 0 && clause_len > 0;
             let access = self.prepare_launch(n_walkers as usize, [
-                if n_vars == 0 { None } else { assignment.usage() },
+                assignment.usage_if(n_vars > 0 && (init || has_literals)),
                 scores.usage(),
-                if n_clauses == 0 || clause_len == 0 { None } else { clauses.usage() },
+                clauses.usage_if(has_literals && (!init || n_vars > 0)),
             ])?;
             let func = self.kernels()?.get_function(kernel)?;
             let stream = self.ready_stream()?;

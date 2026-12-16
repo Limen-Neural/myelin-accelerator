@@ -216,16 +216,16 @@ impl GpuAccelerator {
             n_clauses_usize.saturating_mul(clause_len_usize),
         )?;
 
-        let has_clauses = n_clauses != 0 && clause_len != 0;
+        let reads_literals = n_clauses != 0 && clause_len != 0 && n_vars != 0;
         let access = self.prepare_launch(
             n_walkers_usize,
             [
-                assignment.usage_if(has_clauses && n_vars != 0),
+                assignment.usage_if(reads_literals),
                 sat_flags.usage_if(n_clauses != 0),
                 scores.usage(),
                 best_score.usage(),
                 best_walker.usage(),
-                clauses.usage_if(has_clauses),
+                clauses.usage_if(reads_literals),
             ],
         )?;
         let grid_x = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
