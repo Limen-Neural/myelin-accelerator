@@ -219,6 +219,13 @@ The f16 C shim exports `myelin_launch_gif_step_weighted_f16_v2`. The versioned
 symbol prevents a linker from binding the extended dynamics arguments to a
 legacy launch stub. Recompile direct C callers with `cu/myelin_shim.cuh`.
 
+Link only one CUDA-enabled revision of `myelin-accelerator` into a binary.
+The legacy and v2 shim objects both include `spiking_network.cu` and export
+kernel launch stubs such as `poisson_encode`. Linking both objects can produce
+duplicate symbol errors even though the f16 entry points have distinct names.
+Use `cargo tree -d` to identify duplicate dependencies and align their
+versions or Git revisions before linking.
+
 ### Device kernels currently registered (`KernelModule::load`)
 
 The inventory below reflects the post-GH #35 tree. It has 24 symbols in the
