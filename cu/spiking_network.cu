@@ -254,13 +254,14 @@ void gif_step_weighted(
         for (int j = 0; j < n_inputs; ++j)
             drive = fmaf(w_row[j], s_inputs[j], drive);
 
-        v = v * gif_leak + drive * gif_drive_scale - a * gif_adaptation_term
-            + input_current[tid];
+        // Match the host reference's rounding boundaries before comparison.
+        v = fmaf(v, gif_leak, drive * gif_drive_scale);
+        v = fmaf(-a, gif_adaptation_term, v) + input_current[tid];
 
         float threshold = gif_threshold_base + a * gif_adaptation_scale;
         if (v >= threshold) {
             spike = 1u;
-            v -= threshold * gif_reset_ratio;
+            v = fmaf(-threshold, gif_reset_ratio, v);
             a += 1.0f;
             refract[tid] = lif_refractory_ticks;
         }
@@ -318,13 +319,14 @@ void gif_step_weighted_f16(
         for (int j = 0; j < n_inputs; ++j)
             drive = fmaf(__half2float(w_row[j]), s_inputs[j], drive);
 
-        v = v * gif_leak + drive * gif_drive_scale - a * gif_adaptation_term
-            + input_current[tid];
+        // Match the host reference's rounding boundaries before comparison.
+        v = fmaf(v, gif_leak, drive * gif_drive_scale);
+        v = fmaf(-a, gif_adaptation_term, v) + input_current[tid];
 
         float threshold = gif_threshold_base + a * gif_adaptation_scale;
         if (v >= threshold) {
             spike = 1u;
-            v -= threshold * gif_reset_ratio;
+            v = fmaf(-threshold, gif_reset_ratio, v);
             a += 1.0f;
             refract[tid] = lif_refractory_ticks;
         }

@@ -144,7 +144,18 @@ pub fn gif_step_weighted(neurons: &mut GifNeuronState<'_>, inputs: &GifStepInput
         .expect("default temporal dynamics are valid");
 }
 
+// CUDA fast math flushes both operands and results at each f32 operation.
+fn flush_subnormal(value: f32) -> f32 {
+    if value.is_subnormal() {
+        0.0_f32.copysign(value)
+    } else {
+        value
+    }
+}
+
 /// Host GIF step with caller-selected dynamics, matching the CUDA contract.
+/// Uses fused multiply-add and flushes subnormal intermediates like the
+/// fast-math kernels, including during decay and soft reset.
 pub fn gif_step_weighted_with_dynamics(
     neurons: &mut GifNeuronState<'_>,
     inputs: &GifStepInputs<'_>,
@@ -160,34 +171,39 @@ pub fn gif_step_weighted_with_dynamics(
     assert_eq!(inputs.weights.len(), n_neurons.saturating_mul(n_inputs));
 
     for tid in 0..n_neurons {
-        let mut v = neurons.membrane[tid];
-        let mut a = neurons.adaptation[tid];
+        let mut v = flush_subnormal(neurons.membrane[tid]);
+        let mut a = flush_subnormal(
+            flush_subnormal(neurons.adaptation[tid]) * dynamics.gif_adaptation_decay,
+        );
         let mut spike = 0u32;
         let r = neurons.refractory[tid];
 
         if r > 0 {
             v = dynamics.lif_reset;
             neurons.refractory[tid] = r - 1;
-            neurons.adaptation[tid] = a * dynamics.gif_adaptation_decay;
         } else {
-            a *= dynamics.gif_adaptation_decay;
             let row = &inputs.weights[tid * n_inputs..tid * n_inputs + n_inputs];
             let mut drive = 0.0f32;
             for (weight, spike) in row.iter().zip(inputs.input_spikes.iter()) {
-                drive = weight.mul_add(*spike, drive);
+                drive = flush_subnormal(
+                    flush_subnormal(*weight).mul_add(flush_subnormal(*spike), drive),
+                );
             }
-            v = v * dynamics.gif_leak + drive * dynamics.gif_drive_scale
-                - a * dynamics.gif_adaptation_term
-                + inputs.input_current[tid];
-            let threshold = dynamics.gif_threshold_base + a * dynamics.gif_adaptation_scale;
+            let scaled = flush_subnormal(drive * dynamics.gif_drive_scale);
+            v = flush_subnormal(v.mul_add(dynamics.gif_leak, scaled));
+            v = flush_subnormal((-a).mul_add(dynamics.gif_adaptation_term, v));
+            v = flush_subnormal(v + flush_subnormal(inputs.input_current[tid]));
+            let threshold = flush_subnormal(
+                a.mul_add(dynamics.gif_adaptation_scale, dynamics.gif_threshold_base),
+            );
             if v >= threshold {
                 spike = 1;
-                v -= threshold * dynamics.gif_reset_ratio;
+                v = flush_subnormal((-threshold).mul_add(dynamics.gif_reset_ratio, v));
                 a += 1.0;
                 neurons.refractory[tid] = dynamics.lif_refractory_ticks;
             }
-            neurons.adaptation[tid] = a;
         }
+        neurons.adaptation[tid] = a;
         neurons.membrane[tid] = v;
         neurons.spikes_out[tid] = spike;
     }

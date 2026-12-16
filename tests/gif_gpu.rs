@@ -170,3 +170,130 @@ fn check_custom_dynamics(f16_weights: bool) {
         }
     }
 }
+
+fn configure_custom_state(
+    acc: &mut GpuAccelerator,
+    n_neurons: usize,
+    n_inputs: usize,
+) -> TemporalDynamics {
+    let dynamics = TemporalDynamics {
+        lif_reset: 0.05,
+        lif_refractory_ticks: 1,
+        gif_leak: 0.5,
+        gif_drive_scale: 0.9,
+        gif_threshold_base: 0.4,
+        gif_adaptation_scale: 0.1,
+        gif_adaptation_decay: 0.8,
+        gif_reset_ratio: 0.2,
+        gif_adaptation_term: 0.03,
+        ..TemporalDynamics::default()
+    };
+    acc.ensure_temporal_state_with_dynamics(n_neurons, n_inputs, dynamics)
+        .expect("configured temporal state");
+    assert_eq!(acc.temporal_dynamics(), dynamics);
+    let alternate = TemporalDynamics {
+        gif_threshold_base: 0.7,
+        ..dynamics
+    };
+    assert!(
+        acc.ensure_temporal_state_with_dynamics(0, n_inputs, alternate)
+            .is_err()
+    );
+    assert_eq!(acc.temporal_dynamics(), dynamics);
+
+    let invalid = TemporalDynamics {
+        gif_leak: 1.5,
+        ..dynamics
+    };
+    let error = acc
+        .ensure_temporal_state_with_dynamics(n_neurons, n_inputs, invalid)
+        .unwrap_err();
+    assert!(
+        matches!(error, myelin_accelerator::GpuError::InvalidInput(message) if message.contains("gif_leak"))
+    );
+    assert_eq!(acc.temporal_dynamics(), dynamics);
+    dynamics
+}
+
+#[test]
+#[ignore] // requires GPU
+fn fused_threshold_keeps_zero_membrane_below_the_boundary() {
+    let dynamics = TemporalDynamics {
+        gif_threshold_base: 7.0,
+        gif_adaptation_scale: -10.0,
+        gif_adaptation_decay: 0.7,
+        gif_adaptation_term: 0.0,
+        gif_leak: 0.0,
+        lif_refractory_ticks: 0,
+        ..TemporalDynamics::default()
+    };
+    // After one spike the fused threshold is 2^-23 instead of zero.
+    check_boundary_trace(dynamics, &[(7.0, 1), (0.0, 0)]);
+}
+
+#[test]
+#[ignore] // requires GPU
+fn fused_reset_preserves_negative_residual_on_next_tick() {
+    let dynamics = TemporalDynamics {
+        gif_threshold_base: -10.0,
+        gif_adaptation_scale: 10.0,
+        gif_adaptation_decay: 1.0,
+        gif_adaptation_term: 0.0,
+        gif_reset_ratio: 0.7,
+        gif_leak: 1.0,
+        lif_refractory_ticks: 0,
+        ..TemporalDynamics::default()
+    };
+    check_boundary_trace(dynamics, &[(-7.0, 1), (0.0, 0)]);
+}
+
+#[test]
+#[ignore] // requires GPU
+fn decaying_membrane_fires_at_the_flush_to_zero_boundary() {
+    let dynamics = TemporalDynamics {
+        gif_threshold_base: 0.0,
+        gif_leak: 0.5,
+        ..TemporalDynamics::default()
+    };
+    let mut trace = [(0.0, 0); 128];
+    trace[0] = (-1.0, 0);
+    trace[127] = (0.0, 1);
+    check_boundary_trace(dynamics, &trace);
+}
+
+fn check_boundary_trace(dynamics: TemporalDynamics, trace: &[(f32, u32)]) {
+    for half in [false, true] {
+        let mut acc = GpuAccelerator::require_gpu().unwrap();
+        acc.ensure_temporal_state_with_dynamics(1, 1, dynamics)
+            .unwrap();
+        if half {
+            acc.load_synapse_weights_f16_registered("boundary", &[0])
+                .unwrap();
+        } else {
+            acc.load_synapse_weights_named("boundary", &[0.0]).unwrap();
+        }
+        acc.upload_temporal_input_spikes(&[0.0]).unwrap();
+        let mut host = GifNeuronState {
+            membrane: &mut [0.0],
+            adaptation: &mut [0.0],
+            refractory: &mut [0],
+            spikes_out: &mut [0],
+        };
+        for &(current, expected) in trace {
+            gif_step_weighted_with_dynamics(
+                &mut host,
+                &GifStepInputs {
+                    weights: &[0.0],
+                    input_spikes: &[0.0],
+                    input_current: &[current],
+                },
+                &dynamics,
+            )
+            .unwrap();
+            assert_eq!(host.spikes_out, &[expected]);
+            acc.upload_temporal_input_current(&[current]).unwrap();
+            acc.gif_step_weighted_tick(1).unwrap();
+            assert_eq!(acc.temporal_spikes_to_vec(1).unwrap(), [expected]);
+        }
+    }
+}
