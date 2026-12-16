@@ -123,19 +123,11 @@ impl GpuAccelerator {
         solved: &mut GpuBuffer<u8>,
         n_walkers: i32,
     ) -> GpuResult<()> {
-        if n_walkers < 0 {
-            return Err(GpuError::invalid_input(format!(
-                "satsolver_check_solution: n_walkers must be >= 0, got {n_walkers}"
-            )));
-        }
-        Self::expect_len("scores", scores.len(), n_walkers as usize)?;
-        Self::expect_len("solved", solved.len(), n_walkers as usize)?;
+        self.validate_solution_buffers(scores, solved, n_walkers)?;
         if n_walkers == 0 {
-            self.require_ready()?;
             return Ok(());
         }
 
-        self.require_buffer_contexts(&[scores.allocation_context(), solved.allocation_context()])?;
         let func = self.kernels()?.get_function("satsolver_check_solution")?;
         let stream = self.ready_stream()?;
         scores.wait_for_write(stream)?;
@@ -155,6 +147,22 @@ impl GpuAccelerator {
             .map_err(|e| Self::launch_error("satsolver_check_solution", e))?;
         }
         solved.record_write(stream)
+    }
+
+    fn validate_solution_buffers(
+        &self,
+        scores: &GpuBuffer<i32>,
+        solved: &GpuBuffer<u8>,
+        n_walkers: i32,
+    ) -> GpuResult<()> {
+        if n_walkers < 0 {
+            return Err(GpuError::invalid_input(format!(
+                "satsolver_check_solution: n_walkers must be >= 0, got {n_walkers}"
+            )));
+        }
+        Self::expect_len("scores", scores.len(), n_walkers as usize)?;
+        Self::expect_len("solved", solved.len(), n_walkers as usize)?;
+        self.require_buffer_contexts(&[scores.allocation_context(), solved.allocation_context()])
     }
 }
 
