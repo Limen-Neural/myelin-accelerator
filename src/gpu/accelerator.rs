@@ -370,6 +370,8 @@ impl GpuAccelerator {
         let device = cust::device::Device::get_device(0)
             .map_err(|e| GpuError::CudaError(format!("device query: {e:?}")))?;
         let mut value = 0i32;
+        // SAFETY: the driver writes one integer to a live, aligned local.
+        // The device handle comes from the successful lookup above.
         let result = unsafe {
             cust::sys::cuDeviceGetAttribute(
                 &mut value as *mut i32,

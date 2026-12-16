@@ -43,20 +43,15 @@ impl GpuAccelerator {
             n_keys,
             dim,
         } = batch;
-        let dims = validate_cosine_inputs(
-            "cosine_similarity_batched",
+        let Some(dims) = validate_batched_cosine(
             [queries.len(), keys.len()],
             [n_queries, n_keys, dim],
-        )?;
-        Self::expect_len(
-            "similarity output",
             out.len(),
-            matrix_elements("similarity output", n_queries, n_keys)?,
-        )?;
-        if n_queries == 0 || n_keys == 0 {
+        )?
+        else {
             self.require_ready()?;
             return Ok(());
-        }
+        };
 
         let func = self.kernels()?.get_function("cosine_similarity_batched")?;
         let stream = self.ready_stream()?;
@@ -127,23 +122,16 @@ impl GpuAccelerator {
             indices: top_k_indices,
             count: top_k,
         } = selection;
-        let dims = validate_cosine_inputs(
-            "cosine_similarity_top_k",
+        let Some((dims, top_k_i32)) = validate_top_k_cosine(
             [queries.len(), keys.len()],
             [n_queries, n_keys, dim],
-        )?;
-        let top_k_i32 = kernel_dimension("cosine_similarity_top_k", "top_k", top_k)?;
-        if n_queries == 0 || top_k == 0 {
+            [similarities.len(), top_k_indices.len()],
+            top_k,
+        )?
+        else {
             self.require_ready()?;
             return Ok(());
-        }
-        Self::expect_len(
-            "similarity output",
-            similarities.len(),
-            matrix_elements("similarity output", n_queries, n_keys)?,
-        )?;
-        let index_elements = matrix_elements("top_k_indices", n_queries, top_k)?;
-        Self::expect_len("top_k_indices", top_k_indices.len(), index_elements)?;
+        };
 
         let func = self.kernels()?.get_function("cosine_similarity_top_k")?;
         let stream = self.ready_stream()?;
@@ -179,6 +167,38 @@ struct CosineDims {
     dim_i32: i32,
     n_queries_u32: u32,
     n_keys_u32: u32,
+}
+
+fn validate_batched_cosine(
+    inputs: [usize; 2],
+    shape @ [queries, keys, _]: [usize; 3],
+    output: usize,
+) -> GpuResult<Option<CosineDims>> {
+    let dims = validate_cosine_inputs("cosine_similarity_batched", inputs, shape)?;
+    validate_similarity_output(output, queries, keys)?;
+    Ok((queries != 0 && keys != 0).then_some(dims))
+}
+
+fn validate_top_k_cosine(
+    inputs: [usize; 2],
+    shape @ [queries, keys, _]: [usize; 3],
+    [similarities, indices]: [usize; 2],
+    top_k: usize,
+) -> GpuResult<Option<(CosineDims, i32)>> {
+    let dims = validate_cosine_inputs("cosine_similarity_top_k", inputs, shape)?;
+    let count = kernel_dimension("cosine_similarity_top_k", "top_k", top_k)?;
+    if queries == 0 || top_k == 0 {
+        return Ok(None);
+    }
+    validate_similarity_output(similarities, queries, keys)?;
+    let elements = matrix_elements("top_k_indices", queries, top_k)?;
+    GpuAccelerator::expect_len("top_k_indices", indices, elements)?;
+    Ok(Some((dims, count)))
+}
+
+fn validate_similarity_output(output: usize, queries: usize, keys: usize) -> GpuResult<()> {
+    let elements = matrix_elements("similarity output", queries, keys)?;
+    GpuAccelerator::expect_len("similarity output", output, elements)
 }
 
 fn validate_cosine_inputs(
