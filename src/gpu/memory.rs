@@ -44,6 +44,81 @@ impl StreamAccess<'_> {
     }
 }
 
+pub(crate) struct BufferUse<'a> {
+    pub(crate) context: usize,
+    access: &'a Mutex<Access>,
+}
+
+impl<'a> BufferUse<'a> {
+    fn prepare(self, stream: &'a Stream) -> GpuResult<StreamAccess<'a>> {
+        let mut state = self
+            .access
+            .lock()
+            .map_err(|_| GpuError::CudaError("buffer access lock poisoned".into()))?;
+        let id = stream.as_inner() as usize;
+        if !matches!(&*state, Access::Recorded(previous, _) if *previous == id) {
+            let event = Event::new(EventFlags::DISABLE_TIMING)
+                .map_err(|e| GpuError::CudaError(format!("create access event: {e:?}")))?;
+            // cust consumes the event on wait. Record a replacement immediately
+            // so a later launch failure cannot discard the prior dependency.
+            match std::mem::replace(&mut *state, Access::Failed) {
+                Access::Idle => {}
+                Access::Failed => {
+                    return Err(GpuError::CudaError("buffer dependency unavailable".into()));
+                }
+                Access::Recorded(_, previous) => {
+                    stream
+                        .wait_event(previous, StreamWaitEventFlags::DEFAULT)
+                        .map_err(|e| GpuError::CudaError(format!("enqueue wait: {e:?}")))?;
+                    event
+                        .record(stream)
+                        .map_err(|e| GpuError::CudaError(format!("chain access: {e:?}")))?;
+                }
+            }
+            *state = Access::Recorded(id, event);
+        }
+        Ok(StreamAccess { state, stream })
+    }
+}
+
+pub(crate) struct LaunchAccess<'a>(Vec<StreamAccess<'a>>);
+
+impl<'a> LaunchAccess<'a> {
+    pub(crate) fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn prepare(stream: &'a Stream, mut buffers: Vec<BufferUse<'a>>) -> GpuResult<Self> {
+        // Two shared inputs can alias or appear in reverse order on another thread.
+        buffers.sort_unstable_by_key(|buffer| std::ptr::from_ref(buffer.access));
+        buffers.dedup_by_key(|buffer| std::ptr::from_ref(buffer.access));
+        buffers
+            .into_iter()
+            .map(|buffer| buffer.prepare(stream))
+            .collect::<GpuResult<_>>()
+            .map(Self)
+    }
+
+    pub(crate) fn record(self) -> GpuResult<()> {
+        // Try every event even after an error. Never leave a write untracked.
+        let mut result = Ok(());
+        for access in self.0 {
+            result = result.and(access.record());
+        }
+        result
+    }
+
+    pub(crate) fn finish(
+        self,
+        launch: cust::error::CudaResult<()>,
+        report: impl FnOnce(cust::error::CudaError) -> GpuError,
+    ) -> GpuResult<()> {
+        let completion = self.record();
+        // Consumer callbacks run only after all buffer locks have been released.
+        launch.map_err(report).and(completion)
+    }
+}
+
 /// Owned device buffer of type `T`.
 pub struct GpuBuffer<T: cust::memory::DeviceCopy> {
     inner: DeviceBuffer<T>,
@@ -115,38 +190,11 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
         })
     }
 
-    pub(crate) fn allocation_context(&self) -> Option<usize> {
-        self.allocation_context
-    }
-
-    pub(crate) fn prepare_access<'a>(&'a self, stream: &'a Stream) -> GpuResult<StreamAccess<'a>> {
-        let mut state = self
-            .access
-            .lock()
-            .map_err(|_| GpuError::CudaError("buffer access lock poisoned".into()))?;
-        let id = stream.as_inner() as usize;
-        if !matches!(&*state, Access::Recorded(previous, _) if *previous == id) {
-            let event = Event::new(EventFlags::DISABLE_TIMING)
-                .map_err(|e| GpuError::CudaError(format!("create access event: {e:?}")))?;
-            // cust consumes the event on wait. Record a replacement immediately
-            // so a later launch failure cannot discard the prior dependency.
-            match std::mem::replace(&mut *state, Access::Failed) {
-                Access::Idle => {}
-                Access::Failed => {
-                    return Err(GpuError::CudaError("buffer dependency unavailable".into()));
-                }
-                Access::Recorded(_, previous) => {
-                    stream
-                        .wait_event(previous, StreamWaitEventFlags::DEFAULT)
-                        .map_err(|e| GpuError::CudaError(format!("enqueue wait: {e:?}")))?;
-                    event
-                        .record(stream)
-                        .map_err(|e| GpuError::CudaError(format!("chain access: {e:?}")))?;
-                }
-            }
-            *state = Access::Recorded(id, event);
-        }
-        Ok(StreamAccess { state, stream })
+    pub(crate) fn usage(&self) -> Option<BufferUse<'_>> {
+        self.allocation_context.map(|context| BufferUse {
+            context,
+            access: &self.access,
+        })
     }
 
     /// Download device data into a freshly-allocated `Vec<T>`.
@@ -261,5 +309,5 @@ impl GpuBuffer<f32> {
 fn zero_byte_buffers_have_no_context_owner() {
     let buffer = GpuBuffer::from_slice(&[()]).unwrap();
     assert_eq!(buffer.len(), 1);
-    assert_eq!(buffer.allocation_context(), None);
+    assert!(buffer.usage().is_none());
 }

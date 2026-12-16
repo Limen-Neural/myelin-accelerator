@@ -9,7 +9,7 @@ use crate::capability::{
 use crate::gpu::context::{CurrentContextGuard, GpuContext};
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::kernel::KernelModule;
-use crate::gpu::memory::GpuBuffer;
+use crate::gpu::memory::{BufferUse, GpuBuffer, LaunchAccess};
 use crate::gpu::routing_ops::RoutingScratch;
 use crate::gpu::temporal::TemporalState;
 use crate::launch_hook::{LaunchFailure, LaunchType, report_launch_failure};
@@ -54,6 +54,7 @@ struct InitFailure {
 #[derive(Clone, Copy)]
 pub(crate) struct LaunchShape {
     pub(crate) grid: u32,
+    pub(crate) grid_y: u32,
     pub(crate) block: u32,
     pub(crate) shared_mem: u32,
 }
@@ -259,23 +260,24 @@ impl GpuAccelerator {
             .require_current()
     }
 
-    fn require_launch_contexts(&self, count: usize, contexts: &[Option<usize>]) -> GpuResult<()> {
-        if count == 0 {
-            return self.require_ready();
-        }
-        self.require_buffer_contexts(contexts)
-    }
-
-    fn require_buffer_contexts(&self, contexts: &[Option<usize>]) -> GpuResult<()> {
+    fn prepare_launch<'a, const N: usize>(
+        &'a self,
+        count: usize,
+        buffers: [Option<BufferUse<'a>>; N],
+    ) -> GpuResult<LaunchAccess<'a>> {
         self.require_ready()?;
+        if count == 0 {
+            return Ok(LaunchAccess::empty());
+        }
         self.require_context_current()?;
         let owner = self._ctx.as_ref().expect("current context")._ctx.as_raw() as usize;
-        if contexts.iter().flatten().any(|&ctx| ctx != owner) {
+        let buffers: Vec<_> = buffers.into_iter().flatten().collect();
+        if buffers.iter().any(|buffer| buffer.context != owner) {
             return Err(GpuError::invalid_input(
                 "buffer belongs to a different CUDA context",
             ));
         }
-        Ok(())
+        LaunchAccess::prepare(self.ready_stream()?, buffers)
     }
 
     pub(crate) fn ptx_launch_error(
@@ -304,7 +306,7 @@ impl GpuAccelerator {
         report_launch_failure(LaunchFailure {
             kernel_name: kernel_name.to_string(),
             launch_type,
-            grid: (shape.grid, 1, 1),
+            grid: (shape.grid, shape.grid_y, 1),
             block: (shape.block, 1, 1),
             shared_mem: shape.shared_mem,
             neuron_count,
@@ -611,6 +613,73 @@ mod tests {
         assert!(report.device_available);
         assert!(report.gpu_usable());
         assert_eq!(report.selected_backend, Backend::Cuda);
+    }
+
+    #[test]
+    #[ignore] // requires GPU
+    fn score_read_precedes_cross_stream_flip() {
+        use cust::event::{Event, EventFlags, EventStatus};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let reader = GpuAccelerator::require_gpu().unwrap();
+        let writer = GpuAccelerator::require_gpu().unwrap();
+        let mut scores = GpuBuffer::from_slice(&[1i32]).unwrap();
+        let mut solved = GpuBuffer::from_slice(&[2u8]).unwrap();
+        let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
+        let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
+        let done = Event::new(EventFlags::DISABLE_TIMING).unwrap();
+        let (release, gate) = mpsc::channel();
+        reader
+            .ready_stream()
+            .unwrap()
+            .add_callback(Box::new(move || {
+                // Never panic or call CUDA from a stream callback.
+                let _ = gate.recv_timeout(Duration::from_secs(10));
+            }))
+            .unwrap();
+        reader
+            .satsolver_check_solution_async(&scores, &mut solved, 1)
+            .unwrap();
+        writer
+            .satsolver_step_async(&mut assignment, &mut scores, &clauses, 1, 1, 1, 1, 42)
+            .unwrap();
+        done.record(writer.ready_stream().unwrap()).unwrap();
+        // Give an incorrectly independent writer time to finish.
+        std::thread::sleep(Duration::from_millis(50));
+        let status = done.query().unwrap();
+        release.send(()).unwrap();
+        writer.synchronize().unwrap();
+        reader.synchronize().unwrap();
+        assert_eq!(status, EventStatus::NotReady);
+        assert_eq!(solved.to_vec().unwrap(), [0]);
+        assert_eq!(scores.to_vec().unwrap(), [0]);
+        assert_eq!(assignment.to_vec().unwrap(), [1]);
+    }
+
+    #[test]
+    #[ignore] // requires GPU
+    fn lif_updates_observe_prior_ticks_across_streams() {
+        let first = GpuAccelerator::require_gpu().unwrap();
+        let second = GpuAccelerator::require_gpu().unwrap();
+        let mut membrane = GpuBuffer::from_slice(&[0.0f32]).unwrap();
+        let mut refractory = GpuBuffer::from_slice(&[2u32]).unwrap();
+        let mut spikes_out = GpuBuffer::alloc(1).unwrap();
+        let input = GpuBuffer::from_slice(&[0.0f32]).unwrap();
+        for acc in [&first, &second] {
+            acc.lif_step_async(
+                LifState {
+                    membrane: &mut membrane,
+                    refractory: &mut refractory,
+                    spikes_out: &mut spikes_out,
+                },
+                &input,
+            )
+            .unwrap();
+        }
+        second.synchronize().unwrap();
+        first.synchronize().unwrap();
+        assert_eq!(refractory.to_vec().unwrap(), [0]);
     }
 
     #[test]

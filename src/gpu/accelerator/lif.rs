@@ -36,13 +36,13 @@ impl GpuAccelerator {
         Self::expect_len("input_current", input_current.len(), n_neurons)?;
         let n_neurons_i32 =
             validate_lif_state("lif_step", n_neurons, refractory.len(), spikes_out.len())?;
-        self.require_launch_contexts(
+        let access = self.prepare_launch(
             n_neurons,
-            &[
-                membrane.allocation_context(),
-                refractory.allocation_context(),
-                spikes_out.allocation_context(),
-                input_current.allocation_context(),
+            [
+                membrane.usage(),
+                refractory.usage(),
+                spikes_out.usage(),
+                input_current.usage(),
             ],
         )?;
         if n_neurons == 0 {
@@ -59,7 +59,7 @@ impl GpuAccelerator {
         // elements, `n_neurons` fits i32, and the grid covers every neuron.
         // The kernel guards `tid >= n_neurons`. Buffers remain alive until
         // the synchronous wrapper or the caller synchronizes the stream.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<grid, LIF_BLOCK_SIZE, 0, stream>>>(
                 membrane.as_device_ptr(),
                 input_current.as_device_ptr(),
@@ -67,9 +67,20 @@ impl GpuAccelerator {
                 spikes_out.as_device_ptr(),
                 n_neurons_i32,
             ))
-            .map_err(|e| Self::launch_error("lif_step", e))?;
-        }
-        Ok(())
+        };
+        access.finish(result, |e| {
+            Self::ptx_launch_error(
+                "lif_step",
+                LaunchShape {
+                    grid,
+                    grid_y: 1,
+                    block: LIF_BLOCK_SIZE,
+                    shared_mem: 0,
+                },
+                Some(n_neurons),
+                e,
+            )
+        })
     }
 
     /// One fixed-dynamics LIF tick with a row-major synaptic weight matrix.
@@ -115,14 +126,14 @@ impl GpuAccelerator {
         let n_inputs_i32 = kernel_dimension("lif_step_weighted", "n_inputs", n_inputs)?;
         let weight_elements = matrix_elements("lif_step_weighted weights", n_neurons, n_inputs)?;
         Self::expect_len("weights", weights.len(), weight_elements)?;
-        self.require_launch_contexts(
+        let access = self.prepare_launch(
             n_neurons,
-            &[
-                membrane.allocation_context(),
-                refractory.allocation_context(),
-                spikes_out.allocation_context(),
-                weights.allocation_context(),
-                input_spikes.allocation_context(),
+            [
+                membrane.usage(),
+                refractory.usage(),
+                spikes_out.usage(),
+                weights.usage(),
+                input_spikes.usage(),
             ],
         )?;
         if n_neurons == 0 {
@@ -143,7 +154,7 @@ impl GpuAccelerator {
         // opted in above when it exceeds the default 48 KiB launch ceiling.
         // The grid covers every neuron and the kernel guards `tid >= n_neurons`.
         // Buffers remain alive until synchronization as documented above.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<grid, LIF_BLOCK_SIZE, shared_bytes, stream>>>(
                 membrane.as_device_ptr(),
                 weights.as_device_ptr(),
@@ -153,9 +164,20 @@ impl GpuAccelerator {
                 n_neurons_i32,
                 n_inputs_i32,
             ))
-            .map_err(|e| Self::launch_error("lif_step_weighted", e))?;
-        }
-        Ok(())
+        };
+        access.finish(result, |e| {
+            Self::ptx_launch_error(
+                "lif_step_weighted",
+                LaunchShape {
+                    grid,
+                    grid_y: 1,
+                    block: LIF_BLOCK_SIZE,
+                    shared_mem: shared_bytes,
+                },
+                Some(n_neurons),
+                e,
+            )
+        })
     }
 
     fn weighted_lif_kernel(
@@ -200,11 +222,9 @@ impl GpuAccelerator {
     ) -> GpuResult<()> {
         let n_neurons = rates.len();
         Self::expect_len("spikes", spikes.len(), n_neurons)?;
-        self.require_launch_contexts(
-            n_neurons,
-            &[rates.allocation_context(), spikes.allocation_context()],
-        )?;
+        let access = self.prepare_launch(n_neurons, [rates.usage(), spikes.usage()])?;
         self.launch_neuron_update(
+            access,
             "spike_rate",
             n_neurons,
             |func, stream, grid, n_neurons_i32| {
@@ -237,8 +257,9 @@ impl GpuAccelerator {
         v_reset: f32,
     ) -> GpuResult<()> {
         let n_neurons = membrane.len();
-        self.require_launch_contexts(n_neurons, &[membrane.allocation_context()])?;
+        let access = self.prepare_launch(n_neurons, [membrane.usage()])?;
         self.launch_neuron_update(
+            access,
             "reset_membrane",
             n_neurons,
             |func, stream, grid, n_neurons_i32| {
@@ -258,6 +279,7 @@ impl GpuAccelerator {
     }
     fn launch_neuron_update(
         &self,
+        access: crate::gpu::memory::LaunchAccess<'_>,
         name: &'static str,
         count: usize,
         launch: impl FnOnce(
@@ -274,10 +296,11 @@ impl GpuAccelerator {
         }
         let func = self.kernels()?.get_function(name)?;
         let grid = Self::ceil_div_u32(count as u32, LIF_BLOCK_SIZE);
-        launch(func, self.ready_stream()?, grid, count).map_err(|e| {
+        access.finish(launch(func, self.ready_stream()?, grid, count), |e| {
             Self::ptx_launch_error(
                 name,
                 LaunchShape {
+                    grid_y: 1,
                     grid,
                     block: LIF_BLOCK_SIZE,
                     shared_mem: 0,

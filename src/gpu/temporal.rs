@@ -283,6 +283,7 @@ impl GpuAccelerator {
                 Self::ptx_launch_error(
                     "gif_step_weighted",
                     LaunchShape {
+                        grid_y: 1,
                         grid,
                         block: TEMPORAL_BLOCK_SIZE,
                         shared_mem: shared_bytes,
@@ -368,6 +369,7 @@ impl GpuAccelerator {
                 Self::ptx_launch_error(
                     "reset_membrane",
                     LaunchShape {
+                        grid_y: 1,
                         grid,
                         block: TEMPORAL_BLOCK_SIZE,
                         shared_mem: TEMPORAL_SHARED_MEM_BYTES,

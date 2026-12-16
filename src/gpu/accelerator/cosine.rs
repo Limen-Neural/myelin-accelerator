@@ -1,7 +1,7 @@
 // Copyright 2026 Raul Montoya Cardenas
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::GpuAccelerator;
+use super::{GpuAccelerator, LaunchShape};
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
 use crate::{CosineBatch, TopKSelection};
@@ -53,11 +53,8 @@ impl GpuAccelerator {
             return Ok(());
         };
 
-        self.require_buffer_contexts(&[
-            queries.allocation_context(),
-            keys.allocation_context(),
-            out.allocation_context(),
-        ])?;
+        let access =
+            self.prepare_launch(n_queries, [queries.usage(), keys.usage(), out.usage()])?;
         let func = self.kernels()?.get_function("cosine_similarity_batched")?;
         let stream = self.ready_stream()?;
 
@@ -85,10 +82,22 @@ impl GpuAccelerator {
                 // Drain that work before returning when the stream is usable,
                 // and preserve the original launch diagnostic.
                 let _ = stream.synchronize();
-                return Err(Self::launch_error("cosine_similarity_batched", error));
+                return access.finish(Err(error), |e| {
+                    Self::ptx_launch_error(
+                        "cosine_similarity_batched",
+                        LaunchShape {
+                            grid: dims.n_keys_u32,
+                            grid_y: chunk_len as u32,
+                            block: COSINE_BATCHED_BLOCK_SIZE,
+                            shared_mem: 0,
+                        },
+                        None,
+                        e,
+                    )
+                });
             }
         }
-        Ok(())
+        access.record()
     }
 
     /// Compute cosine scores and the per-query top-k key indices.
@@ -138,12 +147,15 @@ impl GpuAccelerator {
             return Ok(());
         };
 
-        self.require_buffer_contexts(&[
-            queries.allocation_context(),
-            keys.allocation_context(),
-            similarities.allocation_context(),
-            top_k_indices.allocation_context(),
-        ])?;
+        let access = self.prepare_launch(
+            n_queries,
+            [
+                queries.usage(),
+                keys.usage(),
+                similarities.usage(),
+                top_k_indices.usage(),
+            ],
+        )?;
         let func = self.kernels()?.get_function("cosine_similarity_top_k")?;
         let stream = self.ready_stream()?;
 
@@ -155,7 +167,7 @@ impl GpuAccelerator {
         // 32–1024 full-warp requirement. Dynamic shared memory is zero because
         // the kernel uses static shared memory only. Buffers remain alive until
         // synchronization.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<dims.n_queries_u32, COSINE_TOP_K_BLOCK_SIZE, 0, stream>>>(
                 queries.as_device_ptr(),
                 keys.as_device_ptr(),
@@ -166,9 +178,20 @@ impl GpuAccelerator {
                 dims.dim_i32,
                 top_k_i32,
             ))
-            .map_err(|e| Self::launch_error("cosine_similarity_top_k", e))?;
-        }
-        Ok(())
+        };
+        access.finish(result, |e| {
+            Self::ptx_launch_error(
+                "cosine_similarity_top_k",
+                LaunchShape {
+                    grid: dims.n_queries_u32,
+                    grid_y: 1,
+                    block: COSINE_TOP_K_BLOCK_SIZE,
+                    shared_mem: 0,
+                },
+                None,
+                e,
+            )
+        })
     }
 }
 

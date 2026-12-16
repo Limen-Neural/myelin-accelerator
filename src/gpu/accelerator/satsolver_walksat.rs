@@ -1,7 +1,7 @@
 // Copyright 2026 Raul Montoya Cardenas
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::GpuAccelerator;
+use super::{GpuAccelerator, LaunchShape};
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
 use cust::launch;
@@ -47,34 +47,26 @@ macro_rules! walksat_operation {
                 kernel, [assignment.len(), scores.len(), clauses.len()],
                 [n_walkers, n_vars, n_clauses, clause_len],
             )?;
-            self.require_buffer_contexts(&[
-                assignment.allocation_context(), scores.allocation_context(), clauses.allocation_context(),
+            let access = self.prepare_launch(n_walkers as usize, [
+                if n_vars == 0 { None } else { assignment.usage() },
+                scores.usage(),
+                if n_clauses == 0 || clause_len == 0 { None } else { clauses.usage() },
             ])?;
             let func = self.kernels()?.get_function(kernel)?;
             let stream = self.ready_stream()?;
-            // A zero-width assignment has no device storage and can outlive
-            // this CUDA context. Never attach an event for an unused row.
-            let assignment_access = (n_vars != 0)
-                .then(|| assignment.prepare_access(stream)).transpose()?;
-            let score_access = scores.prepare_access(stream)?;
             let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
             // SAFETY: both entries use the pointer and scalar types below in
             // this order. The validated buffers cover the requested matrices.
             // The grid covers every walker, and each kernel guards its tail.
             // The caller keeps the buffers alive until synchronization.
-            unsafe {
+            let result = unsafe {
                 launch!(func<<<grid, SATSOLVER_BLOCK_SIZE, SATSOLVER_SHARED_MEM_BYTES, stream>>>(
                     assignment.as_device_ptr(), scores.as_device_ptr(), clauses.as_device_ptr(),
                     n_walkers, n_vars, n_clauses, clause_len, seed,
                 ))
-                .map_err(|e| Self::launch_error(kernel, e))?;
-            }
-            let score_write = score_access.record();
-            if let Some(access) = assignment_access {
-                access.record()?;
-            }
-            score_write
+            };
+            access.finish(result, |e| Self::walksat_launch_error(kernel, grid, e))
         }
     };
 }
@@ -131,29 +123,43 @@ impl GpuAccelerator {
         n_walkers: i32,
     ) -> GpuResult<()> {
         self.validate_solution_buffers(scores, solved, n_walkers)?;
+        let access = self.prepare_launch(n_walkers as usize, [scores.usage(), solved.usage()])?;
         if n_walkers == 0 {
             return Ok(());
         }
 
         let func = self.kernels()?.get_function("satsolver_check_solution")?;
         let stream = self.ready_stream()?;
-        let score_access = scores.prepare_access(stream)?;
-        let solved_access = solved.prepare_access(stream)?;
         let grid = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
 
         // SAFETY: the CUDA entry is `(const i32* scores, u8* solved,
         // int n_walkers)`. Both arrays contain at least `n_walkers` elements,
         // the grid covers every walker, and the kernel guards
         // `walker >= n_walkers`. Buffers remain alive until synchronization.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<grid, SATSOLVER_BLOCK_SIZE, SATSOLVER_SHARED_MEM_BYTES, stream>>>(
                 scores.as_device_ptr(),
                 solved.as_device_ptr(),
                 n_walkers,
             ))
-            .map_err(|e| Self::launch_error("satsolver_check_solution", e))?;
-        }
-        score_access.record().and(solved_access.record())
+        };
+        access.finish(result, |e| {
+            Self::walksat_launch_error("satsolver_check_solution", grid, e)
+        })
+    }
+
+    fn walksat_launch_error(name: &str, grid: u32, error: cust::error::CudaError) -> GpuError {
+        Self::ptx_launch_error(
+            name,
+            LaunchShape {
+                grid,
+                grid_y: 1,
+                block: SATSOLVER_BLOCK_SIZE,
+                shared_mem: SATSOLVER_SHARED_MEM_BYTES,
+            },
+            None,
+            error,
+        )
     }
 
     fn validate_solution_buffers(
@@ -169,10 +175,7 @@ impl GpuAccelerator {
         }
         Self::expect_len("scores", scores.len(), n_walkers as usize)?;
         Self::expect_len("solved", solved.len(), n_walkers as usize)?;
-        self.require_launch_contexts(
-            n_walkers as usize,
-            &[scores.allocation_context(), solved.allocation_context()],
-        )
+        Ok(())
     }
 }
 
