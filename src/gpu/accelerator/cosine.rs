@@ -53,8 +53,14 @@ impl GpuAccelerator {
             return Ok(());
         };
 
-        let access =
-            self.prepare_launch(n_queries, [queries.usage(), keys.usage(), out.usage()])?;
+        let access = self.prepare_launch(
+            n_queries,
+            [
+                queries.usage_if(dim != 0),
+                keys.usage_if(dim != 0),
+                out.usage(),
+            ],
+        )?;
         let func = self.kernels()?.get_function("cosine_similarity_batched")?;
         let stream = self.ready_stream()?;
 
@@ -147,12 +153,13 @@ impl GpuAccelerator {
             return Ok(());
         };
 
+        let reads_vectors = dim != 0 && n_keys != 0;
         let access = self.prepare_launch(
             n_queries,
             [
-                queries.usage(),
-                keys.usage(),
-                similarities.usage(),
+                queries.usage_if(reads_vectors),
+                keys.usage_if(reads_vectors),
+                similarities.usage_if(n_keys != 0),
                 top_k_indices.usage(),
             ],
         )?;

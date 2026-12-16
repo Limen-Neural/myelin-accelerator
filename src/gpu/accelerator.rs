@@ -615,20 +615,9 @@ mod tests {
         assert_eq!(report.selected_backend, Backend::Cuda);
     }
 
-    #[test]
-    #[ignore] // requires GPU
-    fn score_read_precedes_cross_stream_flip() {
-        use cust::event::{Event, EventFlags, EventStatus};
+    fn gate_stream(reader: &GpuAccelerator) -> std::sync::mpsc::Sender<()> {
         use std::sync::mpsc;
         use std::time::Duration;
-
-        let reader = GpuAccelerator::require_gpu().unwrap();
-        let writer = GpuAccelerator::require_gpu().unwrap();
-        let mut scores = GpuBuffer::from_slice(&[1i32]).unwrap();
-        let mut solved = GpuBuffer::from_slice(&[2u8]).unwrap();
-        let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
-        let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
-        let done = Event::new(EventFlags::DISABLE_TIMING).unwrap();
         let (release, gate) = mpsc::channel();
         reader
             .ready_stream()
@@ -638,6 +627,30 @@ mod tests {
                 let _ = gate.recv_timeout(Duration::from_secs(10));
             }))
             .unwrap();
+        release
+    }
+
+    fn forced_blocking() -> bool {
+        std::env::var("CUDA_LAUNCH_BLOCKING").is_ok_and(|value| value == "1")
+    }
+
+    #[test]
+    #[ignore] // requires GPU
+    fn score_read_precedes_cross_stream_flip() {
+        use cust::event::{Event, EventFlags, EventStatus};
+        if forced_blocking() {
+            return;
+        }
+        use std::time::Duration;
+
+        let reader = GpuAccelerator::require_gpu().unwrap();
+        let writer = GpuAccelerator::require_gpu().unwrap();
+        let mut scores = GpuBuffer::from_slice(&[1i32]).unwrap();
+        let mut solved = GpuBuffer::from_slice(&[2u8]).unwrap();
+        let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
+        let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
+        let done = Event::new(EventFlags::DISABLE_TIMING).unwrap();
+        let release = gate_stream(&reader);
         reader
             .satsolver_check_solution_async(&scores, &mut solved, 1)
             .unwrap();
@@ -659,27 +672,96 @@ mod tests {
 
     #[test]
     #[ignore] // requires GPU
+    fn sat_consumers_observe_a_forced_flip_on_another_stream() {
+        if forced_blocking() {
+            return;
+        }
+        let writer = GpuAccelerator::require_gpu().unwrap();
+        let reader = GpuAccelerator::require_gpu().unwrap();
+        let mut scores = GpuBuffer::from_slice(&[1i32]).unwrap();
+        let mut assignment = GpuBuffer::from_slice(&[0u8]).unwrap();
+        let clauses = GpuBuffer::from_slice(&[0i32]).unwrap();
+        let mut walker = GpuBuffer::from_slice(&[0i32]).unwrap();
+        let mut extracted = GpuBuffer::alloc(1).unwrap();
+        let mut flags = GpuBuffer::alloc(1).unwrap();
+        let mut best = GpuBuffer::alloc(1).unwrap();
+        // Allocate reduction scratch before gating a stream. The first
+        // allocation synchronizes the reader and would wait on the gate.
+        reader
+            .satsolver_aux_reduce_best(
+                &assignment,
+                &mut flags,
+                &scores,
+                &mut best,
+                &mut walker,
+                &clauses,
+                1,
+                1,
+                1,
+                1,
+            )
+            .unwrap();
+        assert_eq!(best.to_vec().unwrap(), [1]);
+        let release = gate_stream(&writer);
+        writer
+            .satsolver_step_async(&mut assignment, &mut scores, &clauses, 1, 1, 1, 1, 7)
+            .unwrap();
+        reader
+            .satsolver_extract_async(&assignment, &walker, &mut extracted, 1, 1)
+            .unwrap();
+        reader
+            .satsolver_aux_reduce_best_async(
+                &assignment,
+                &mut flags,
+                &scores,
+                &mut best,
+                &mut walker,
+                &clauses,
+                1,
+                1,
+                1,
+                1,
+            )
+            .unwrap();
+        release.send(()).unwrap();
+        reader.synchronize().unwrap();
+        writer.synchronize().unwrap();
+        assert_eq!(extracted.to_vec().unwrap(), [1]);
+        assert_eq!(flags.to_vec().unwrap(), [1]);
+        assert_eq!(best.to_vec().unwrap(), [0]);
+    }
+
+    #[test]
+    #[ignore] // requires GPU
     fn lif_updates_observe_prior_ticks_across_streams() {
+        if forced_blocking() {
+            return;
+        }
         let first = GpuAccelerator::require_gpu().unwrap();
         let second = GpuAccelerator::require_gpu().unwrap();
         let mut membrane = GpuBuffer::from_slice(&[0.0f32]).unwrap();
-        let mut refractory = GpuBuffer::from_slice(&[2u32]).unwrap();
+        let mut refractory = GpuBuffer::from_slice(&[0u32]).unwrap();
         let mut spikes_out = GpuBuffer::alloc(1).unwrap();
-        let input = GpuBuffer::from_slice(&[0.0f32]).unwrap();
-        for acc in [&first, &second] {
+        let high = GpuBuffer::from_slice(&[2.0f32]).unwrap();
+        let low = GpuBuffer::from_slice(&[0.0f32]).unwrap();
+        let release = gate_stream(&first);
+        for (acc, input) in [(&first, &high), (&second, &low)] {
             acc.lif_step_async(
                 LifState {
                     membrane: &mut membrane,
                     refractory: &mut refractory,
                     spikes_out: &mut spikes_out,
                 },
-                &input,
+                input,
             )
             .unwrap();
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release.send(()).unwrap();
         second.synchronize().unwrap();
         first.synchronize().unwrap();
-        assert_eq!(refractory.to_vec().unwrap(), [0]);
+        assert_eq!(refractory.to_vec().unwrap(), [1]);
+        assert_eq!(spikes_out.to_vec().unwrap(), [0]);
     }
 
     #[test]

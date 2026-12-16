@@ -38,6 +38,7 @@ impl StreamAccess<'_> {
             self.stream
                 .synchronize()
                 .map_err(|e| GpuError::CudaError(format!("drain stream: {e:?}")))?;
+            *self.state = Access::Idle;
             return Err(GpuError::CudaError(format!("record access: {error:?}")));
         }
         Ok(())
@@ -188,6 +189,10 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
             access: Mutex::default(),
             len: data.len(),
         })
+    }
+
+    pub(crate) fn usage_if(&self, used: bool) -> Option<BufferUse<'_>> {
+        if used { self.usage() } else { None }
     }
 
     pub(crate) fn usage(&self) -> Option<BufferUse<'_>> {

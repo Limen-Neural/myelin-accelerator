@@ -126,7 +126,7 @@ impl GpuAccelerator {
                 membrane.usage(),
                 refractory.usage(),
                 spikes_out.usage(),
-                weights.usage(),
+                weights.usage_if(n_inputs != 0),
                 input_spikes.usage(),
             ],
         )?;

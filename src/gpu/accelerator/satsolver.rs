@@ -63,6 +63,10 @@ impl GpuAccelerator {
         Self::expect_len("best_walker", best_walker.len(), 1)?;
         Self::expect_len("output", output.len(), n_vars)?;
 
+        let access = self.prepare_launch(
+            n_vars,
+            [assignment.usage(), best_walker.usage(), output.usage()],
+        )?;
         let kernels = self.kernels()?;
         let satsolver_extract = kernels.get_function("satsolver_extract")?;
         let stream = self
@@ -106,7 +110,7 @@ impl GpuAccelerator {
             })?;
         }
 
-        Ok(())
+        access.record()
     }
 
     // 11 parameters mirror the satsolver_aux_update CUDA kernel ABI;
@@ -212,6 +216,18 @@ impl GpuAccelerator {
             n_clauses_usize.saturating_mul(clause_len_usize),
         )?;
 
+        let has_clauses = n_clauses != 0 && clause_len != 0;
+        let access = self.prepare_launch(
+            n_walkers_usize,
+            [
+                assignment.usage_if(has_clauses && n_vars != 0),
+                sat_flags.usage_if(n_clauses != 0),
+                scores.usage(),
+                best_score.usage(),
+                best_walker.usage(),
+                clauses.usage_if(has_clauses),
+            ],
+        )?;
         let grid_x = Self::ceil_div_u32(n_walkers as u32, SATSOLVER_BLOCK_SIZE);
         let block = SATSOLVER_BLOCK_SIZE;
         let partial_len = grid_x as usize;
@@ -279,7 +295,8 @@ impl GpuAccelerator {
                 )))
             })?;
 
-            launch!(satsolver_best_reduce_pass2<<<1u32, block, SATSOLVER_SHARED_MEM_BYTES, stream>>>(
+            // The first pass is queued even if the second launch fails.
+            let result = launch!(satsolver_best_reduce_pass2<<<1u32, block, SATSOLVER_SHARED_MEM_BYTES, stream>>>(
                 partial_scores.as_device_ptr(),
                 partial_walkers.as_device_ptr(),
                 best_score.as_device_ptr(),
@@ -290,10 +307,9 @@ impl GpuAccelerator {
                 GpuError::LaunchFailed(sanitize_diagnostic(&format!(
                     "satsolver_best_reduce_pass2 launch: {e:?}"
                 )))
-            })?;
+            });
+            result.and(access.record())
         }
-
-        Ok(())
     }
 
     fn ensure_aux_scratch(&self, partial_len: usize) -> GpuResult<()> {
