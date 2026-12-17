@@ -352,6 +352,25 @@ impl GpuAccelerator {
         &mut GpuBuffer<u8>, &mut GpuBuffer<i32>, &GpuBuffer<i32>, i32, i32, i32, i32, u32
     );
 
+    pub fn lif_step_weighted_per_neuron(
+        &self,
+        state: crate::LifState<'_>,
+        input: crate::WeightedInput<'_>,
+        dynamics: crate::PerNeuronDynamics<'_>,
+    ) -> GpuResult<()> {
+        self.lif_step_weighted_per_neuron_async(state, input, dynamics)
+    }
+
+    pub fn lif_step_weighted_per_neuron_async(
+        &self,
+        _: crate::LifState<'_>,
+        _: crate::WeightedInput<'_>,
+        dynamics: crate::PerNeuronDynamics<'_>,
+    ) -> GpuResult<()> {
+        dynamics.validate_reset().map_err(GpuError::invalid_input)?;
+        Err(self.unavailable_error())
+    }
+
     unavailable_pair!(satsolver_check_solution, satsolver_check_solution_async;
         &GpuBuffer<i32>, &mut GpuBuffer<u8>, i32
     );

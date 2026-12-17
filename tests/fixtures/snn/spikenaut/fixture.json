@@ -17,6 +17,22 @@
     "copyright": "Copyright (c) 2026 Raul Montoya Cardenas",
     "inspected": "2026-09-29"
   },
+  "interoperability_trace": {
+    "file": "trace.csv",
+    "sha256": "8e33f577e46f180ba173064938b12c6ac9fae3e0df41d5198f299ec406d74e9f",
+    "ticks": 96,
+    "generator": "tools/generate_spikenaut_trace.py",
+    "reference_commit": "18cd1c2b08bcccbbbbf4d5c2a286f90d35dcfad8",
+    "k_wta": null,
+    "stepper": "tools/hamming_lif.py:keep_lif_step",
+    "readout": "tools/decision_core.py:score_readout",
+    "training_reference": "rmems/SynapticDistill.jl@a1fa491c70397b96967ba6cf8f08c2ce2fbb2fb7:scripts/spikenaut_train.jl"
+  },
+  "interoperability_parameters": [
+    {"file": "parameters.mem", "sha256": "2aff910820757f7015f7097dae0aa00f631fc49d2a5df912b35ba92e309f7a70", "word_count": 16},
+    {"file": "parameters_decay.mem", "sha256": "bbb575d31ebd5e0386037c3421d17212b3645522f4e64d02272bb5d6abc0610d", "word_count": 16},
+    {"file": "parameters_output_weights.mem", "sha256": "6577e1c5958cb04d0e064a23a8356f54d73739378ed7fdd925a367627014cf72", "word_count": 48}
+  ],
   "weights": {
     "file": "parameters_weights.mem",
     "encoding": "one signed two's-complement Q8.8 word per line, 4 hex digits, value = code / 256",
@@ -38,12 +54,12 @@
     "steps": 128,
     "note": "Deterministic 0/1 spike inputs per the lif_step_weighted input contract. Axons 5-15 are held at zero because the shipped bank has zero weights there (unused width). This is a myelin test stimulus, not Spikenaut's analog-current / telemetry encoder."
   },
-  "shipped_model_semantics_not_executed": {
+  "shipped_model_semantics_outside_workload_test": {
     "input_modality": "analog current on axons 0-4 (normalised telemetry)",
     "decay_q88": "00DA (0.8515625) for all 16 neurons, parameters_decay.mem",
     "threshold_q88": "019A (1.6015625) x10, 0199 (1.59765625) x2, 0073 (0.44921875) x4, parameters.mem",
     "reset": "zero baseline (NIR v_reset default)",
     "refractory": "none documented",
-    "readout": "16x3 neuron-major output weights (parameters_output_weights.mem) - not exercised"
+    "readout": "16x3 neuron-major output weights (parameters_output_weights.mem) exercised by tests/external_semantics_gpu.rs"
   }
 }

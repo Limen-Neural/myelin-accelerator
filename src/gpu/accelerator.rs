@@ -975,6 +975,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore] // requires GPU buffers on a separate ready accelerator
+    fn short_per_neuron_inputs_preserves_cpu_fallback() {
+        let reason = FallbackReason::DriverRuntimeFailure;
+        let acc = fallback_accelerator(reason, "no device");
+        let _owner = GpuAccelerator::require_gpu().unwrap();
+        let short = GpuBuffer::from_slice(&[0.5f32]).unwrap();
+        let full = GpuBuffer::from_slice(&[1.0f32; 2]).unwrap();
+        let mut membrane = GpuBuffer::alloc(2).unwrap();
+        let mut refractory = GpuBuffer::alloc(2).unwrap();
+        let mut spikes_out = GpuBuffer::alloc(2).unwrap();
+        let result = acc.lif_step_weighted_per_neuron_async(
+            LifState {
+                membrane: &mut membrane,
+                refractory: &mut refractory,
+                spikes_out: &mut spikes_out,
+            },
+            WeightedInput {
+                weights: &full,
+                input_spikes: &short,
+            },
+            crate::PerNeuronDynamics {
+                decay: &short,
+                threshold: &full,
+                reset: 0.0,
+                refractory_ticks: 0,
+            },
+        );
+        assert_eq!(result.unwrap_err().fallback_reason(), Some(reason));
+    }
+
+    #[test]
     fn invalid_walksat_shapes_preserve_cpu_fallback() {
         let reason = FallbackReason::DriverRuntimeFailure;
         let acc = fallback_accelerator(reason, "no device");

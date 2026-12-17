@@ -5,7 +5,7 @@ use super::{GpuAccelerator, LaunchShape};
 use crate::gif::TemporalDynamics;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::{BufferUse, GpuBuffer};
-use crate::{LifState, WeightedInput};
+use crate::{LifState, PerNeuronDynamics, WeightedInput};
 use cust::launch;
 
 const LIF_BLOCK_SIZE: u32 = 256;
@@ -223,6 +223,106 @@ impl GpuAccelerator {
         )
     }
 
+    /// One weighted analog-current LIF tick with per-neuron decay and
+    /// threshold vectors plus scalar reset/refractory behavior.
+    ///
+    /// `membrane.len()` is the neuron count and `input_spikes.len()` is the
+    /// input width. Despite the historical buffer name, input values may be
+    /// continuous analog currents. Callers must supply zero or normal finite
+    /// thresholds and decays as specified by [`PerNeuronDynamics`].
+    /// The wrapper validates buffer lengths
+    /// and the scalar reset, but does not read back device coefficients to
+    /// validate their values. Synchronizes before returning.
+    pub fn lif_step_weighted_per_neuron(
+        &self,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
+        parameters: PerNeuronDynamics<'_>,
+    ) -> GpuResult<()> {
+        let launch_result = self.lif_step_weighted_per_neuron_async(state, input, parameters);
+        let sync_result = self.synchronize();
+        launch_result?;
+        sync_result
+    }
+
+    /// Enqueue [`Self::lif_step_weighted_per_neuron`]; synchronize before
+    /// reading or reusing the buffers. The caller is responsible for the
+    /// device coefficient values described above. Only their lengths are checked.
+    pub fn lif_step_weighted_per_neuron_async(
+        &self,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
+        parameters: PerNeuronDynamics<'_>,
+    ) -> GpuResult<()> {
+        let (n_neurons_i32, n_inputs_i32) =
+            validate_per_neuron_step(self, &state, &input, &parameters)?;
+        let LifState {
+            membrane,
+            refractory,
+            spikes_out,
+        } = state;
+        let WeightedInput {
+            weights,
+            input_spikes,
+        } = input;
+        let PerNeuronDynamics {
+            decay,
+            threshold,
+            reset: lif_reset,
+            refractory_ticks: lif_refractory_ticks,
+        } = parameters;
+        let n_neurons = membrane.len();
+        let n_inputs = input_spikes.len();
+        if n_neurons == 0 {
+            return Ok(());
+        }
+        let buffers = [
+            membrane.usage(),
+            refractory.usage(),
+            spikes_out.usage(),
+            weights.usage_if(n_inputs != 0),
+            input_spikes.usage(),
+            decay.usage(),
+            threshold.usage(),
+        ];
+        self.validate_buffer_owners(&buffers)?;
+        let (func, shared_bytes) =
+            self.weighted_lif_kernel("lif_step_weighted_per_neuron", n_inputs)?;
+        let stream = self.ready_stream()?;
+        let access = super::LaunchAccess::prepare(stream, buffers.into_iter().flatten().collect())?;
+        let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
+
+        // SAFETY: pointer/scalar ordering matches the CUDA entry. Weight,
+        // input, state, decay, and threshold lengths were checked above;
+        // shared memory exactly covers the input tile, with device opt-in
+        // performed when required. The grid covers every neuron and buffers
+        // remain alive until synchronization as documented above.
+        let result = unsafe {
+            launch!(func<<<grid, LIF_BLOCK_SIZE, shared_bytes, stream>>>(
+                membrane.as_device_ptr(),
+                weights.as_device_ptr(),
+                input_spikes.as_device_ptr(),
+                decay.as_device_ptr(),
+                threshold.as_device_ptr(),
+                refractory.as_device_ptr(),
+                spikes_out.as_device_ptr(),
+                n_neurons_i32,
+                n_inputs_i32,
+                lif_reset,
+                lif_refractory_ticks,
+            ))
+        };
+        access.finish(
+            result,
+            lif_failure(
+                "lif_step_weighted_per_neuron",
+                grid,
+                n_neurons,
+                shared_bytes,
+            ),
+        )
+    }
+
     fn weighted_lif_kernel(
         &self,
         name: &'static str,
@@ -350,6 +450,33 @@ impl GpuAccelerator {
     }
 }
 
+fn validate_per_neuron_step(
+    acc: &GpuAccelerator,
+    state: &LifState<'_>,
+    input: &WeightedInput<'_>,
+    parameters: &PerNeuronDynamics<'_>,
+) -> GpuResult<(i32, i32)> {
+    parameters
+        .validate_reset()
+        .map_err(GpuError::invalid_input)?;
+    acc.require_ready()?;
+    const OPERATION: &str = "lif_step_weighted_per_neuron";
+    let neurons = state.membrane.len();
+    let inputs = input.input_spikes.len();
+    GpuAccelerator::expect_len("decay", parameters.decay.len(), neurons)?;
+    GpuAccelerator::expect_len("threshold", parameters.threshold.len(), neurons)?;
+    let height = validate_lif_state(
+        OPERATION,
+        neurons,
+        state.refractory.len(),
+        state.spikes_out.len(),
+    )?;
+    let width = kernel_dimension(OPERATION, "n_inputs", inputs)?;
+    let elements = matrix_elements("lif_step_weighted_per_neuron weights", neurons, inputs)?;
+    GpuAccelerator::expect_len("weights", input.weights.len(), elements)?;
+    Ok((height, width))
+}
+
 fn validate_weighted_inputs(neurons: usize, inputs: usize, weights: usize) -> GpuResult<i32> {
     let width = kernel_dimension("lif_step_weighted", "n_inputs", inputs)?;
     let elements = matrix_elements("lif_step_weighted weights", neurons, inputs)?;
@@ -400,17 +527,15 @@ fn matrix_elements(label: &str, rows: usize, columns: usize) -> GpuResult<usize>
 fn lif_weighted_shared_bytes(n_inputs: usize) -> GpuResult<u32> {
     let bytes = n_inputs
         .checked_mul(std::mem::size_of::<f32>())
-        .ok_or_else(|| {
-            GpuError::invalid_input("lif_step_weighted: dynamic shared-memory size overflows usize")
-        })?;
+        .ok_or_else(|| GpuError::invalid_input("dynamic shared-memory size overflows usize"))?;
     let bytes = u32::try_from(bytes).map_err(|_| {
         GpuError::invalid_input(format!(
-            "lif_step_weighted: dynamic shared-memory size {bytes} exceeds u32 launch limit"
+            "dynamic shared-memory size {bytes} exceeds u32 launch limit"
         ))
     })?;
     if n_inputs > 0 && bytes == 0 {
         return Err(GpuError::invalid_input(
-            "lif_step_weighted: refusing zero dynamic shared-memory launch with n_inputs > 0",
+            "refusing zero dynamic shared-memory launch with n_inputs > 0",
         ));
     }
     Ok(bytes)
