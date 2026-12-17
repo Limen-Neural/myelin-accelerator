@@ -182,6 +182,8 @@ struct DeviceBank {
     weights: GpuBuffer<f32>,
     decay: GpuBuffer<f32>,
     threshold: GpuBuffer<f32>,
+    reset: f32,
+    refractory_ticks: u32,
 }
 
 impl DeviceBank {
@@ -194,19 +196,19 @@ impl DeviceBank {
             weights: GpuBuffer::from_slice(weights).unwrap(),
             decay: GpuBuffer::from_slice(decay).unwrap(),
             threshold: GpuBuffer::from_slice(threshold).unwrap(),
+            reset: 0.0,
+            refractory_ticks: 0,
         }
     }
 
     fn step(&mut self, acc: &GpuAccelerator, stimulus: &[f32]) {
-        self.try_step(acc, stimulus, 0.0, 0).unwrap();
+        self.try_step(acc, stimulus).unwrap();
     }
 
     fn try_step(
         &mut self,
         acc: &GpuAccelerator,
         stimulus: &[f32],
-        reset: f32,
-        refractory_ticks: u32,
     ) -> Result<(), myelin_accelerator::GpuError> {
         let input = GpuBuffer::from_slice(stimulus)?;
         acc.lif_step_weighted_per_neuron(
@@ -222,8 +224,8 @@ impl DeviceBank {
             PerNeuronDynamics {
                 decay: &self.decay,
                 threshold: &self.threshold,
-                reset,
-                refractory_ticks,
+                reset: self.reset,
+                refractory_ticks: self.refractory_ticks,
             },
         )
     }
@@ -281,11 +283,30 @@ fn readout_projects_each_neuron_to_its_exported_triple() {
 
 #[test]
 #[ignore] // requires GPU
+fn subnormal_reset_is_rejected_before_dispatch() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let mut bank = DeviceBank::new(&[1.0], &[1.0], &[0.0]);
+    bank.reset = -f32::from_bits(1);
+    bank.membrane.upload(&[0.25]).unwrap();
+    let result = bank.try_step(&acc, &[1.0]);
+    assert!(matches!(
+        result,
+        Err(myelin_accelerator::GpuError::InvalidInput(_))
+    ));
+    assert_eq!(bank.membrane.to_vec().unwrap(), [0.25]);
+    assert_eq!(bank.refractory.to_vec().unwrap(), [0]);
+    assert_eq!(bank.spikes.to_vec().unwrap(), [0]);
+}
+
+#[test]
+#[ignore] // requires GPU
 fn refractory_ticks_hold_nonzero_reset_under_continuous_drive() {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let mut bank = DeviceBank::new(&[1.0], &[0.5], &[0.5]);
+    bank.reset = -0.25;
+    bank.refractory_ticks = 2;
     for (counter, spike) in [(2, 1), (1, 0), (0, 0), (2, 1)] {
-        bank.try_step(&acc, &[1.0], -0.25, 2).unwrap();
+        bank.step(&acc, &[1.0]);
         assert_eq!(bank.membrane.to_vec().unwrap(), [-0.25]);
         assert_eq!(bank.refractory.to_vec().unwrap(), [counter]);
         assert_eq!(bank.spikes.to_vec().unwrap(), [spike]);
@@ -315,7 +336,7 @@ fn short_coefficients_leave_state_unchanged() {
         bank.spikes.upload(&[1, 0]).unwrap();
         bank.decay = GpuBuffer::from_slice(decay).unwrap();
         bank.threshold = GpuBuffer::from_slice(threshold).unwrap();
-        let result = bank.try_step(&acc, &[1.0], 0.0, 0);
+        let result = bank.try_step(&acc, &[1.0]);
         assert!(matches!(
             result,
             Err(myelin_accelerator::GpuError::InvalidInput(_))

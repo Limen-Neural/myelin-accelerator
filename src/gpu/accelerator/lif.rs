@@ -456,11 +456,9 @@ fn validate_per_neuron_step(
     input: &WeightedInput<'_>,
     parameters: &PerNeuronDynamics<'_>,
 ) -> GpuResult<(i32, i32)> {
-    if !parameters.reset.is_finite() {
-        return Err(GpuError::invalid_input(
-            "lif_step_weighted_per_neuron: lif_reset must be finite",
-        ));
-    }
+    parameters
+        .validate_reset()
+        .map_err(GpuError::invalid_input)?;
     acc.require_ready()?;
     const OPERATION: &str = "lif_step_weighted_per_neuron";
     let neurons = state.membrane.len();

@@ -34,12 +34,23 @@ pub struct TopKSelection<'a> {
 
 /// Per-neuron LIF coefficients with a shared reset voltage and refractory period.
 ///
-/// Each threshold and decay must be zero or a normal finite f32. Decay must
+/// Each threshold, decay, and reset must be zero or a normal finite f32. Decay must
 /// also lie in [0, 1]. CUDA fast math flushes subnormal coefficients to zero.
-/// The wrappers check buffer lengths without reading back device values.
+/// The wrappers check the reset and buffer lengths without reading back device values.
 pub struct PerNeuronDynamics<'a> {
     pub decay: &'a GpuBuffer<f32>,
     pub threshold: &'a GpuBuffer<f32>,
     pub reset: f32,
     pub refractory_ticks: u32,
+}
+
+impl PerNeuronDynamics<'_> {
+    pub(crate) fn validate_reset(&self) -> Result<(), &'static str> {
+        if !self.reset.is_finite() || self.reset.is_subnormal() {
+            return Err(
+                "lif_step_weighted_per_neuron: lif_reset must be zero or a normal finite value",
+            );
+        }
+        Ok(())
+    }
 }

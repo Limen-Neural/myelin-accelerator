@@ -367,11 +367,7 @@ impl GpuAccelerator {
         _: crate::WeightedInput<'_>,
         dynamics: crate::PerNeuronDynamics<'_>,
     ) -> GpuResult<()> {
-        if !dynamics.reset.is_finite() {
-            return Err(GpuError::invalid_input(
-                "lif_step_weighted_per_neuron: lif_reset must be finite",
-            ));
-        }
+        dynamics.validate_reset().map_err(GpuError::invalid_input)?;
         Err(self.unavailable_error())
     }
 

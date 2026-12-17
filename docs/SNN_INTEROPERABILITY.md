@@ -107,7 +107,7 @@ cargo test --locked --features cuda --test external_semantics_gpu -- \
   --ignored --nocapture --test-threads=1
 ```
 
-passed all nine ignored GPU tests. CPU-only `cargo test` does not claim device
+passed all ten ignored GPU tests. CPU-only `cargo test` does not claim device
 execution; the ignored test output is the hardware evidence.
 
 ## Compatibility matrix

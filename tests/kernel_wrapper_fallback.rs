@@ -224,7 +224,17 @@ fn per_neuron_weighted_lif_stub_validates_reset_and_leaves_state_unchanged() {
         GpuAccelerator::lif_step_weighted_per_neuron,
         GpuAccelerator::lif_step_weighted_per_neuron_async,
     ] {
-        for reset in [0.0f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for reset in [
+            0.0f32,
+            -0.0,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            -f32::from_bits(1),
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
             let result = step(
                 &acc,
                 myelin_accelerator::LifState {
@@ -243,7 +253,7 @@ fn per_neuron_weighted_lif_stub_validates_reset_and_leaves_state_unchanged() {
                     refractory_ticks: 2,
                 },
             );
-            if reset.is_finite() {
+            if reset == 0.0 || reset.is_normal() {
                 assert!(matches!(
                     result,
                     Err(GpuError::Unavailable {
@@ -255,7 +265,7 @@ fn per_neuron_weighted_lif_stub_validates_reset_and_leaves_state_unchanged() {
                 assert!(matches!(
                     result,
                     Err(GpuError::InvalidInput(msg))
-                        if msg == "lif_step_weighted_per_neuron: lif_reset must be finite"
+                        if msg == "lif_step_weighted_per_neuron: lif_reset must be zero or a normal finite value"
                 ));
             }
             assert_eq!(membrane.to_vec().unwrap(), [0.1, 0.2]);
