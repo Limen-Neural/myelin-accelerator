@@ -328,3 +328,36 @@ fn primary_buffer_outlives_its_creating_accelerator() {
     drop(second);
     assert_eq!(membrane.to_vec().unwrap(), [0.25]);
 }
+
+#[test]
+#[ignore] // requires GPU
+fn unbound_worker_releases_primary_buffer() {
+    use cust::sys;
+    fn buffer_id(address: sys::CUdeviceptr) -> u64 {
+        let mut id = 0u64;
+        let mut output = std::ptr::from_mut(&mut id).cast();
+        let mut attribute = sys::CUpointer_attribute::CU_POINTER_ATTRIBUTE_BUFFER_ID;
+        // SAFETY: one attribute with a matching writable u64 output. The
+        // plural query returns a default for an address no longer allocated.
+        let status =
+            unsafe { sys::cuPointerGetAttributes(1, &mut attribute, &mut output, address) };
+        assert_eq!(status, sys::CUresult::CUDA_SUCCESS);
+        id
+    }
+
+    let gpu = GpuAccelerator::require_gpu().unwrap();
+    let mut buffer = GpuBuffer::from_slice(&[1.0f32]).unwrap();
+    gpu.reset_membrane(&mut buffer, 0.25).unwrap();
+    let address = buffer.as_device_ptr().as_raw();
+    let original = buffer_id(address);
+    assert_ne!(original, 0);
+    std::thread::spawn(move || {
+        assert!(current().is_null());
+        drop(buffer);
+        assert!(current().is_null());
+    })
+    .join()
+    .unwrap();
+    assert_ne!(buffer_id(address), original);
+    drop(gpu);
+}
