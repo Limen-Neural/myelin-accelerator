@@ -35,7 +35,21 @@ impl GpuAccelerator {
             .top_k_probabilities
             .as_ref()
             .map_or_else(cust::memory::DevicePointer::null, |b| b.as_device_ptr());
-        self.with_routing_scratch(grid.max(1) as usize, move |scratch, stream| {
+        let access = self.prepare_launch(
+            1,
+            [
+                scores.usage(),
+                state.usage(),
+                adaptation.usage(),
+                outputs.top_k_indices.usage(),
+                outputs.entropy_sum.usage(),
+                outputs.entropy_max.usage(),
+                outputs.selected_index.usage(),
+                outputs.selected_score.usage(),
+                outputs.top_k_probabilities.as_ref().and_then(|b| b.usage()),
+            ],
+        )?;
+        let result = self.with_routing_scratch(grid.max(1) as usize, |scratch, stream| {
             // SAFETY: pass 1 is `(const float*, const float*, const float*, int*,
             // float*, float*, float*, float*, unsigned*, int, int, int, int, float)`.
             // validate_fused_buffers checked every input and output length and that
@@ -77,6 +91,7 @@ impl GpuAccelerator {
                 ))
             }
             .map_err(|e| Self::launch_error("fused_routing_pass2", e))
-        })
+        });
+        result.and(access.record())
     }
 }

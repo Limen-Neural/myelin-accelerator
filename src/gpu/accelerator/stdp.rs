@@ -9,8 +9,8 @@ use cust::launch;
 struct StdpTraceLaunch<'a> {
     pre_spikes: &'a GpuBuffer<f32>,
     post_spikes: &'a GpuBuffer<f32>,
-    pre_traces: &'a mut GpuBuffer<f32>,
-    post_traces: &'a mut GpuBuffer<f32>,
+    pre_traces: &'a GpuBuffer<f32>,
+    post_traces: &'a GpuBuffer<f32>,
     n_post: i32,
     n_pre: i32,
     dt_ms: f32,
@@ -86,6 +86,16 @@ impl GpuAccelerator {
             return Ok(());
         }
 
+        let access = self.prepare_launch(
+            1,
+            [
+                weights.usage_if(n_pre > 0 && n_post > 0),
+                pre_spikes.usage_if(n_pre > 0),
+                post_spikes.usage_if(n_post > 0),
+                pre_traces.usage_if(n_pre > 0),
+                post_traces.usage_if(n_post > 0),
+            ],
+        )?;
         let kernels = self.kernels()?;
         let stream = self
             .stream
@@ -132,6 +142,7 @@ impl GpuAccelerator {
             n_pre,
             dt_ms,
         })
+        .and(access.record())
     }
 
     fn launch_stdp_traces(&self, args: StdpTraceLaunch<'_>) -> GpuResult<()> {

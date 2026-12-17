@@ -36,7 +36,15 @@ impl GpuAccelerator {
         let pass1 = self.routing_function("routing_entropy_reduce_pass1")?;
         let pass2 = self.routing_function("latent_reduce_pass2")?;
         let grid = Self::routing_grid(n_nodes);
-        self.with_routing_scratch(grid as usize, move |scratch, stream| {
+        let access = self.prepare_launch(
+            1,
+            [
+                probabilities.usage(),
+                entropy_sum.usage(),
+                entropy_max.usage(),
+            ],
+        )?;
+        let result = self.with_routing_scratch(grid as usize, |scratch, stream| {
             // SAFETY: pass 1 is `(const float*, float*, float*, int, int)` and
             // writes grid partials; scratch holds at least grid elements. Pass 2 is
             // `(const float*, const float*, float*, float*, int)` and writes one
@@ -60,6 +68,7 @@ impl GpuAccelerator {
                 ))
             }
             .map_err(|e| Self::launch_error("latent_reduce_pass2", e))
-        })
+        });
+        result.and(access.record())
     }
 }

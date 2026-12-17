@@ -6,12 +6,64 @@
 // ════════════════════════════════════════════════════════════════════
 
 use crate::gpu::error::{GpuError, GpuResult};
+use cust::context::ContextHandle;
 use cust::context::legacy::CurrentContext;
-use cust::context::{Context, ContextHandle};
-use cust::event::{Event, EventFlags};
 use cust::memory::{CopyDestination, DeviceBuffer};
-use cust::stream::{Stream, StreamWaitEventFlags};
+use cust::stream::Stream;
+use cust::sys;
 use std::sync::{Mutex, MutexGuard};
+
+fn driver_result(result: sys::CUresult, operation: &str) -> GpuResult<()> {
+    if result == sys::CUresult::CUDA_SUCCESS {
+        Ok(())
+    } else {
+        Err(GpuError::CudaError(format!("{operation}: {result:?}")))
+    }
+}
+
+// cust's wait_event consumes its event even on failure. Keep ownership until
+// the replacement is recorded so a failed handoff can be retried.
+struct Event(usize);
+
+impl Event {
+    fn new() -> GpuResult<Self> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: the output is a live local. This owner destroys the handle once.
+        let result = unsafe {
+            sys::cuEventCreate(
+                &mut raw,
+                sys::CUevent_flags_enum::CU_EVENT_DISABLE_TIMING as u32,
+            )
+        };
+        driver_result(result, "create access event")?;
+        Ok(Self(raw as usize))
+    }
+
+    fn record(&self, stream: &Stream) -> GpuResult<()> {
+        // SAFETY: the stream and event are live and the buffer lock serializes recording.
+        driver_result(
+            unsafe { sys::cuEventRecord(self.0 as sys::CUevent, stream.as_inner()) },
+            "record access",
+        )
+    }
+
+    fn wait(&self, stream: &Stream) -> GpuResult<()> {
+        // SAFETY: both handles are live. CUDA snapshots the record at enqueue.
+        driver_result(
+            unsafe { sys::cuStreamWaitEvent(stream.as_inner(), self.0 as sys::CUevent, 0) },
+            "enqueue wait",
+        )
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: unique owner. CUDA defers reclamation until pending work completes.
+        unsafe {
+            sys::cuEventDestroy_v2(self.0 as sys::CUevent);
+        }
+    }
+}
 
 #[derive(Default)]
 enum Access {
@@ -50,6 +102,24 @@ pub(crate) struct BufferUse<'a> {
     access: &'a Mutex<Access>,
 }
 
+fn host_access(access: &Mutex<Access>) -> GpuResult<MutexGuard<'_, Access>> {
+    let guard = access
+        .lock()
+        .map_err(|_| GpuError::CudaError("buffer access lock poisoned".into()))?;
+    match &*guard {
+        Access::Idle => {}
+        Access::Failed => return Err(GpuError::CudaError("buffer dependency unavailable".into())),
+        Access::Recorded(_, event) => {
+            // SAFETY: the lock keeps the event live and stable until the copy finishes.
+            driver_result(
+                unsafe { sys::cuEventSynchronize(event.0 as sys::CUevent) },
+                "wait for host access",
+            )?;
+        }
+    }
+    Ok(guard)
+}
+
 impl<'a> BufferUse<'a> {
     fn prepare(self, stream: &'a Stream) -> GpuResult<StreamAccess<'a>> {
         let mut state = self
@@ -58,22 +128,15 @@ impl<'a> BufferUse<'a> {
             .map_err(|_| GpuError::CudaError("buffer access lock poisoned".into()))?;
         let id = stream.as_inner() as usize;
         if !matches!(&*state, Access::Recorded(previous, _) if *previous == id) {
-            let event = Event::new(EventFlags::DISABLE_TIMING)
-                .map_err(|e| GpuError::CudaError(format!("create access event: {e:?}")))?;
-            // cust consumes the event on wait. Record a replacement immediately
-            // so a later launch failure cannot discard the prior dependency.
-            match std::mem::replace(&mut *state, Access::Failed) {
+            let event = Event::new()?;
+            match &*state {
                 Access::Idle => {}
                 Access::Failed => {
                     return Err(GpuError::CudaError("buffer dependency unavailable".into()));
                 }
                 Access::Recorded(_, previous) => {
-                    stream
-                        .wait_event(previous, StreamWaitEventFlags::DEFAULT)
-                        .map_err(|e| GpuError::CudaError(format!("enqueue wait: {e:?}")))?;
-                    event
-                        .record(stream)
-                        .map_err(|e| GpuError::CudaError(format!("chain access: {e:?}")))?;
+                    previous.wait(stream)?;
+                    event.record(stream)?;
                 }
             }
             *state = Access::Recorded(id, event);
@@ -120,8 +183,22 @@ impl<'a> LaunchAccess<'a> {
     }
 }
 
+struct PrimaryOwner {
+    device: sys::CUdevice,
+    handle: usize,
+}
+
+impl Drop for PrimaryOwner {
+    fn drop(&mut self) {
+        // SAFETY: exactly one release for the successful retain below.
+        unsafe {
+            sys::cuDevicePrimaryCtxRelease_v2(self.device);
+        }
+    }
+}
+
 enum AllocationContext {
-    Primary(Context),
+    Primary(PrimaryOwner),
     Foreign,
 }
 
@@ -154,13 +231,18 @@ impl AllocationContext {
                 Err(e) => return Err(error(e)),
             }
         }
-        // Context::new retains the primary context and makes it current.
-        // Restore a caller-owned legacy binding before allocating in it.
-        let primary = Context::new(device).map_err(error)?;
-        if primary.as_raw() == current.get_inner() {
+        // Retain without rebinding the calling thread, including on errors.
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: device was queried above and handle is writable for the call.
+        let result = unsafe { sys::cuDevicePrimaryCtxRetain(&mut handle, device.as_raw()) };
+        driver_result(result, "retain primary context")?;
+        let primary = PrimaryOwner {
+            device: device.as_raw(),
+            handle: handle as usize,
+        };
+        if handle == current.get_inner() {
             Ok(Self::Primary(primary))
         } else {
-            CurrentContext::set_current(&current).map_err(error)?;
             Ok(Self::Foreign)
         }
     }
@@ -244,7 +326,7 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
     pub(crate) fn usage(&self) -> Option<BufferUse<'_>> {
         self.allocation_context.as_ref().map(|context| BufferUse {
             context: match context {
-                AllocationContext::Primary(owner) => Some(owner.as_raw() as usize),
+                AllocationContext::Primary(owner) => Some(owner.handle),
                 AllocationContext::Foreign => None,
             },
             access: &self.access,
@@ -254,6 +336,7 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
     /// Download device data into a freshly-allocated `Vec<T>`.
     pub fn to_vec(&self) -> GpuResult<Vec<T>> {
         let mut host = vec![T::default(); self.len];
+        let _guard = host_access(&self.access)?;
         self.inner
             .copy_to(&mut host)
             .map_err(|e| GpuError::MemoryError(format!("copy_to: {e:?}")))?;
@@ -279,6 +362,7 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
                 data.len()
             )));
         }
+        let _guard = host_access(&self.access)?;
         self.inner
             .copy_from(data)
             .map_err(|e| GpuError::MemoryError(format!("upload: {e:?}")))
@@ -320,6 +404,7 @@ macro_rules! impl_zero_prefix {
                 if count == 0 {
                     return Ok(());
                 }
+                let _guard = host_access(&self.access)?;
                 let mut prefix = self.inner.index(0..count);
                 prefix
                     .set_zero()

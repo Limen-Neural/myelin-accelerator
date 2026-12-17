@@ -28,11 +28,12 @@ impl GpuAccelerator {
             return Ok(());
         }
         let grid = Self::routing_grid(n_nodes);
+        let access = self.prepare_launch(1, [scores.usage(), probabilities.usage()])?;
         // SAFETY: the entry is `(const float*, float*, int, int, int)`. Both
         // buffers hold at least n_nodes * n_routes elements, the kernel guards
         // tid >= n_nodes, and the buffers outlive the stream work per the
         // synchronize contract.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<grid, ROUTING_BLOCK_SIZE as u32, 0, stream>>>(
                 scores.as_device_ptr(),
                 probabilities.as_device_ptr(),
@@ -41,6 +42,7 @@ impl GpuAccelerator {
                 score_kind.as_kernel_arg(),
             ))
         }
-        .map_err(|e| Self::launch_error("routing_softmax", e))
+        .map_err(|e| Self::launch_error("routing_softmax", e));
+        result.and(access.record())
     }
 }

@@ -260,7 +260,7 @@ impl GpuAccelerator {
             .require_current()
     }
 
-    fn prepare_launch<'a, const N: usize>(
+    pub(super) fn prepare_launch<'a, const N: usize>(
         &'a self,
         count: usize,
         buffers: [Option<BufferUse<'a>>; N],
@@ -381,6 +381,7 @@ impl GpuAccelerator {
             .stream
             .as_ref()
             .ok_or_else(|| self.unavailable_error())?;
+        self.prepare_launch(count, [output.usage()])?.record()?;
         // SAFETY: output and stream remain alive until the synchronization
         // below completes; all accelerator work uses this same stream.
         unsafe { output.zero_prefix_on(count, stream) }?;
@@ -632,6 +633,49 @@ mod tests {
 
     fn forced_blocking() -> bool {
         std::env::var("CUDA_LAUNCH_BLOCKING").is_ok_and(|value| value == "1")
+    }
+
+    #[test]
+    #[ignore] // requires GPU
+    fn routing_observes_cosine_on_another_stream() {
+        use crate::routing::{RoutingScoreKind, RoutingTopKRequest};
+        if forced_blocking() {
+            return;
+        }
+        let writer = GpuAccelerator::require_gpu().unwrap();
+        let reader = GpuAccelerator::require_gpu().unwrap();
+        let queries = GpuBuffer::from_slice(&[0.0, 1.0]).unwrap();
+        let keys = GpuBuffer::from_slice(&[1.0, 0.0, 0.0, 1.0]).unwrap();
+        let mut scores = GpuBuffer::from_slice(&[1.0, 0.0]).unwrap();
+        let mut indices = GpuBuffer::alloc(1).unwrap();
+        let release = gate_stream(&writer);
+        writer
+            .cosine_similarity_batched_async(
+                crate::CosineBatch {
+                    queries: &queries,
+                    keys: &keys,
+                    n_queries: 1,
+                    n_keys: 2,
+                    dim: 2,
+                },
+                &mut scores,
+            )
+            .unwrap();
+        reader
+            .routing_top_k_async(RoutingTopKRequest {
+                scores: &scores,
+                top_k_indices: &mut indices,
+                n_nodes: 1,
+                n_routes: 2,
+                top_k: 1,
+                score_kind: RoutingScoreKind::Logits,
+            })
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release.send(()).unwrap();
+        reader.synchronize().unwrap();
+        writer.synchronize().unwrap();
+        assert_eq!(indices.to_vec().unwrap(), [1]);
     }
 
     #[test]
