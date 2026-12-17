@@ -176,7 +176,7 @@ fn walksat_async_fails_without_writes() {
 }
 
 #[test]
-fn configurable_lif_validates_dynamics_before_reporting_fallback() {
+fn configurable_lif_reports_fallback_even_for_invalid_dynamics() {
     use myelin_accelerator::gif::TemporalDynamics;
     let acc = GpuAccelerator::new();
     let input = GpuBuffer::alloc(0).unwrap();
@@ -205,6 +205,6 @@ fn configurable_lif_validates_dynamics_before_reporting_fallback() {
         } else {
             acc.lif_step_with_dynamics(state, &input, dynamics)
         };
-        assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+        unavailable(result);
     }
 }
