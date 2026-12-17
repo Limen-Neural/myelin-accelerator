@@ -34,6 +34,25 @@ const BOUNDARY_LENS: &[usize] = &[0, 1, 2, 15, 16, 17, 255, 256, 257, 4096];
 
 #[test]
 #[ignore] // requires GPU + driver ≥ 570
+fn zero_prefix_on_rejects_foreign_stream_without_attaching_event() {
+    use cust::context::legacy::{Context, ContextFlags, ContextStack};
+    let _gpu = require_gpu();
+    let mut buffer = GpuBuffer::from_slice(&[7.0f32]).unwrap();
+    let device = cust::device::Device::get_device(0).unwrap();
+    let other = Context::create_and_push(ContextFlags::SCHED_AUTO, device).unwrap();
+    let stream = Stream::new(StreamFlags::DEFAULT, None).unwrap();
+    // SAFETY: no concurrent accesses and both objects live through synchronization.
+    let result = unsafe { buffer.zero_prefix_on(1, &stream) };
+    stream.synchronize().unwrap();
+    drop(stream);
+    ContextStack::pop().unwrap();
+    drop(other);
+    assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+    assert_eq!(buffer.to_vec().unwrap(), [7.0]);
+}
+
+#[test]
+#[ignore] // requires GPU
 fn zero_prefix_on_rejects_noncurrent_stream_before_writing() {
     use cust::context::legacy::{Context, ContextFlags, ContextStack};
     let _gpu = require_gpu();

@@ -198,7 +198,7 @@ impl Drop for PrimaryOwner {
 
 enum AllocationContext {
     Primary(PrimaryOwner),
-    Foreign,
+    Foreign(usize),
 }
 
 impl AllocationContext {
@@ -225,7 +225,7 @@ impl AllocationContext {
             // requires a live context before treating the binding as legacy.
             use cust::context::legacy::ResourceLimit;
             match CurrentContext::get_resource_limit(ResourceLimit::StackSize) {
-                Ok(_) => return Ok(Self::Foreign),
+                Ok(_) => return Ok(Self::Foreign(current.get_inner() as usize)),
                 Err(cust::error::CudaError::ContextIsDestroyed) => {}
                 Err(e) => return Err(error(e)),
             }
@@ -242,7 +242,7 @@ impl AllocationContext {
         if handle == current.get_inner() {
             Ok(Self::Primary(primary))
         } else {
-            Ok(Self::Foreign)
+            Ok(Self::Foreign(current.get_inner() as usize))
         }
     }
 }
@@ -326,7 +326,7 @@ impl<T: cust::memory::DeviceCopy + Default + Clone> GpuBuffer<T> {
         self.allocation_context.as_ref().map(|context| BufferUse {
             context: match context {
                 AllocationContext::Primary(owner) => Some(owner.handle),
-                AllocationContext::Foreign => None,
+                AllocationContext::Foreign(_) => None,
             },
             access: &self.access,
         })
@@ -418,7 +418,8 @@ impl_zero_prefix!(u32);
 
 impl GpuBuffer<f32> {
     /// Enqueue a prefix zero-fill on `stream`, leaving any tail untouched.
-    /// A nonempty fill requires the stream's context to be current. A mismatch
+    /// A nonempty fill requires the stream and allocation to belong to the
+    /// current context. A mismatch
     /// returns an error before any write is submitted.
     ///
     /// # Safety
@@ -448,6 +449,16 @@ impl GpuBuffer<f32> {
         if current.get_inner() != owner {
             return Err(GpuError::invalid_input(
                 "zero_prefix_on: stream context is not current",
+            ));
+        }
+        let allocation = match &self.allocation_context {
+            Some(AllocationContext::Primary(primary)) => Some(primary.handle),
+            Some(AllocationContext::Foreign(handle)) => Some(*handle),
+            None => None,
+        };
+        if allocation != Some(owner as usize) {
+            return Err(GpuError::invalid_input(
+                "zero_prefix_on: allocation and stream contexts differ",
             ));
         }
         let access = Access::prepare(&self.access, stream)?;
