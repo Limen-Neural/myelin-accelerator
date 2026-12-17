@@ -827,10 +827,7 @@ mod tests {
         assert_eq!(error.fallback_reason(), Some(reason));
     }
 
-    #[test]
-    fn empty_weighted_lif_preserves_cpu_fallback_error() {
-        let reason = FallbackReason::DriverRuntimeFailure;
-        let detail = "no device for fallback probe";
+    fn fallback_accelerator(reason: FallbackReason, detail: &str) -> GpuAccelerator {
         let report = capability_report_for_failure(
             CapabilityFacts {
                 cuda_built: true,
@@ -842,7 +839,41 @@ mod tests {
             reason,
             detail,
         );
-        let acc = GpuAccelerator::cpu_fallback(report);
+        GpuAccelerator::cpu_fallback(report)
+    }
+
+    #[test]
+    fn invalid_cosine_shapes_preserve_cpu_fallback() {
+        let reason = FallbackReason::DriverRuntimeFailure;
+        let detail = "no device for fallback probe";
+        let acc = fallback_accelerator(reason, detail);
+        let empty = GpuBuffer::alloc(0).unwrap();
+        let mut scores = GpuBuffer::alloc(0).unwrap();
+        let mut indices = GpuBuffer::alloc(0).unwrap();
+        let batch = crate::CosineBatch {
+            queries: &empty,
+            keys: &empty,
+            n_queries: 1,
+            n_keys: 1,
+            dim: 1,
+        };
+        let selection = crate::TopKSelection {
+            indices: &mut indices,
+            count: 1,
+        };
+        for result in [
+            acc.cosine_similarity_batched_async(batch, &mut scores),
+            acc.cosine_similarity_top_k_async(batch, &mut scores, selection),
+        ] {
+            assert_eq!(result.unwrap_err().fallback_reason(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn empty_weighted_lif_preserves_cpu_fallback_error() {
+        let reason = FallbackReason::DriverRuntimeFailure;
+        let detail = "no device for fallback probe";
+        let acc = fallback_accelerator(reason, detail);
         // Empty allocations in cust do not require a CUDA context.
         let no_weights = GpuBuffer::<f32>::alloc(0).unwrap();
         let no_inputs = GpuBuffer::<f32>::alloc(0).unwrap();

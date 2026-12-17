@@ -32,6 +32,19 @@ fn caller_context() -> Context {
 
 #[test]
 #[ignore] // requires GPU
+fn legacy_allocation_preserves_current_context() {
+    cust::init(cust::CudaFlags::empty()).unwrap();
+    let owner = caller_context();
+    let buffer = GpuBuffer::from_slice(&[1u8]).unwrap();
+    assert_eq!(current(), owner.get_inner());
+    assert_eq!(buffer.to_vec().unwrap(), [1u8]);
+    drop(buffer);
+    ContextStack::pop().unwrap();
+    drop(owner);
+}
+
+#[test]
+#[ignore] // requires GPU
 fn public_reset_rejects_a_foreign_allocation_with_accelerator_current() {
     let gpu = GpuAccelerator::require_gpu().unwrap();
     let primary = CurrentContext::get_current().unwrap();

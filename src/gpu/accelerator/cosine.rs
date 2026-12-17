@@ -36,6 +36,7 @@ impl GpuAccelerator {
         batch: CosineBatch<'_>,
         out: &mut GpuBuffer<f32>,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let CosineBatch {
             queries,
             keys,
@@ -49,7 +50,6 @@ impl GpuAccelerator {
             out.len(),
         )?
         else {
-            self.require_ready()?;
             return Ok(());
         };
 
@@ -131,6 +131,7 @@ impl GpuAccelerator {
         similarities: &mut GpuBuffer<f32>,
         selection: TopKSelection<'_>,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let CosineBatch {
             queries,
             keys,
@@ -149,7 +150,6 @@ impl GpuAccelerator {
             top_k,
         )?
         else {
-            self.require_ready()?;
             return Ok(());
         };
 

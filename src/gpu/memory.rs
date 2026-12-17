@@ -130,6 +130,23 @@ impl AllocationContext {
         let error = |e| GpuError::CudaError(format!("allocation context: {e:?}"));
         let current = CurrentContext::get_current().map_err(error)?;
         let device = cust::context::CurrentContext::get_device().map_err(error)?;
+        // A current context with an inactive primary must be legacy. Do not
+        // activate a second context (forbidden in exclusive-process mode).
+        let mut flags = 0;
+        let mut active = 0;
+        // SAFETY: device belongs to the current context. Both output pointers
+        // refer to distinct live locals of the driver-specified types.
+        let result = unsafe {
+            cust::sys::cuDevicePrimaryCtxGetState(device.as_raw(), &mut flags, &mut active)
+        };
+        if result != cust::sys::CUresult::CUDA_SUCCESS {
+            return Err(GpuError::CudaError(format!(
+                "primary context state: {result:?}"
+            )));
+        }
+        if active == 0 {
+            return Ok(Self::Foreign);
+        }
         // Context::new retains the primary context and makes it current.
         // Restore a caller-owned legacy binding before allocating in it.
         let primary = Context::new(device).map_err(error)?;
