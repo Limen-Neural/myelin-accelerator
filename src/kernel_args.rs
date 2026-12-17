@@ -34,7 +34,8 @@ pub struct TopKSelection<'a> {
 
 /// Per-neuron LIF coefficients with a shared reset voltage and refractory period.
 ///
-/// Supply finite thresholds and decay values in [0, 1] for every neuron.
+/// Each threshold and decay must be zero or a normal finite f32. Decay must
+/// also lie in [0, 1]. CUDA fast math flushes subnormal coefficients to zero.
 /// The wrappers check buffer lengths without reading back device values.
 pub struct PerNeuronDynamics<'a> {
     pub decay: &'a GpuBuffer<f32>,

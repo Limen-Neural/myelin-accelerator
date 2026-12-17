@@ -31,7 +31,7 @@ toward this interoperability result.
 - Public execution: `lif_step_with_dynamics` with validated
   `TemporalDynamics { lif_decay: 0.96, lif_threshold: 0.1_f32.next_up(), lif_reset: 0.0,
   lif_refractory_ticks: 0, ..Default::default() }`.
-  [Norse uses a strictly positive step](https://github.com/norse/norse/blob/main/norse/torch/functional/heaviside.py).
+  [Norse uses a strictly positive step](https://github.com/norse/norse/blob/e52de02a4d5725c1dedea031102454ecb9dbe637/norse/torch/functional/heaviside.py).
   The next representable threshold translates that rule to the CUDA kernel's
   inclusive comparison. At exactly 0.1 the neuron retains its voltage.
 - Rule declared before evaluation: spike decisions must match exactly at all
@@ -71,9 +71,8 @@ toward this interoperability result.
   this computes `output[t] = W_out @ hidden_spikes[t]` at every tick, matching
   the [pinned training sidecar](https://github.com/rmems/SynapticDistill.jl/blob/a1fa491c70397b96967ba6cf8f08c2ce2fbb2fb7/scripts/spikenaut_train.jl#L674-L684).
 - The checked-in `spikenaut/trace.csv` contains the zero-based tick, 16 spikes,
-  16 post-reset voltages and three predictions. Regenerate it from the repository
-  root with `python tools/generate_spikenaut_trace.py /path/to/Spikenaut-SNN`.
-  The generator reads the pinned Python modules directly from Git. Each tick
+  16 post-reset voltages and three readout values. The generator verifies each
+  Python module against its pinned SHA-256 digest before importing it. Each tick
   halves input j when `(tick + j) % 4 == 0` using base values
   `[0.8, 0.5, 0.3, 0.6, 0.45]`. The final projection is
   `[2.9921875, 2.125, 0.4296875]`.
@@ -84,6 +83,21 @@ toward this interoperability result.
   update. Per-tick readout values may differ by at most `1e-5` absolute for the
   same reason. Tolerances were not relaxed after observing the result.
 
+### Regenerating the Spikenaut trace
+
+Run from the myelin repository root with a local Spikenaut-SNN clone.
+
+```bash
+export_dir=$(mktemp -d)
+git -C /path/to/Spikenaut-SNN archive 6965e12a6e46d29783e69f6b0fda3dda1058bd29 \
+  tools/hamming_const.py tools/hamming_lif.py tools/q88_core.py | tar -x -C "$export_dir"
+python3 tools/generate_spikenaut_trace.py "$export_dir"
+python3 scripts/snn_fixtures/verify_fixtures.py
+```
+
+The device tests also project all 16 one-hot inputs and check each exported
+readout triple independently of the hidden spike patterns.
+
 ## Hardware evidence recorded for this work
 
 On the local RTX 5080 / `sm_120` host with CUDA 13.3, the command
@@ -93,7 +107,7 @@ cargo test --locked --features cuda --test external_semantics_gpu -- \
   --ignored --nocapture --test-threads=1
 ```
 
-passed all seven ignored GPU tests. CPU-only `cargo test` does not claim device
+passed all nine ignored GPU tests. CPU-only `cargo test` does not claim device
 execution; the ignored test output is the hardware evidence.
 
 ## Compatibility matrix

@@ -228,8 +228,9 @@ impl GpuAccelerator {
     ///
     /// `membrane.len()` is the neuron count and `input_spikes.len()` is the
     /// input width. Despite the historical buffer name, input values may be
-    /// continuous analog currents. Callers must supply a finite threshold and
-    /// a decay in [0, 1] for each neuron. The wrapper validates buffer lengths
+    /// continuous analog currents. Callers must supply zero or normal finite
+    /// thresholds and decays as specified by [`PerNeuronDynamics`].
+    /// The wrapper validates buffer lengths
     /// and the scalar reset, but does not read back device coefficients to
     /// validate their values. Synchronizes before returning.
     pub fn lif_step_weighted_per_neuron(
