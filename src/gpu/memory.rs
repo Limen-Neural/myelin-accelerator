@@ -418,6 +418,8 @@ impl_zero_prefix!(u32);
 
 impl GpuBuffer<f32> {
     /// Enqueue a prefix zero-fill on `stream`, leaving any tail untouched.
+    /// A nonempty fill requires the stream's context to be current. A mismatch
+    /// returns an error before any write is submitted.
     ///
     /// # Safety
     ///
@@ -434,6 +436,19 @@ impl GpuBuffer<f32> {
         }
         if count == 0 {
             return Ok(());
+        }
+        let mut owner = std::ptr::null_mut();
+        // SAFETY: the stream is live and owner is a writable local handle.
+        driver_result(
+            unsafe { sys::cuStreamGetCtx(stream.as_inner(), &mut owner) },
+            "get stream context",
+        )?;
+        let current = CurrentContext::get_current()
+            .map_err(|e| GpuError::CudaError(format!("current context: {e:?}")))?;
+        if current.get_inner() != owner {
+            return Err(GpuError::invalid_input(
+                "zero_prefix_on: stream context is not current",
+            ));
         }
         let access = Access::prepare(&self.access, stream)?;
         let mut prefix = self.inner.index(0..count);

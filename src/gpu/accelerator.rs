@@ -265,8 +265,8 @@ impl GpuAccelerator {
         count: usize,
         buffers: [Option<BufferUse<'a>>; N],
     ) -> GpuResult<LaunchAccess<'a>> {
-        self.require_ready()?;
         if count == 0 {
+            self.require_ready()?;
             return Ok(LaunchAccess::empty());
         }
         self.validate_buffer_owners(&buffers)?;
@@ -280,6 +280,7 @@ impl GpuAccelerator {
         &self,
         buffers: &[Option<BufferUse<'_>>],
     ) -> GpuResult<()> {
+        self.require_ready()?;
         self.require_context_current()?;
         let owner = self._ctx.as_ref().expect("current context")._ctx.as_raw() as usize;
         if buffers
@@ -874,6 +875,10 @@ mod tests {
         drop(acc.modules.take());
         let reason = FallbackReason::KernelSpecializationUnavailable;
         acc.capabilities.fallback = Some(FallbackRecord::cpu(reason, "missing modules"));
+        let mut output = GpuBuffer::from_slice(&[7.0f32]).unwrap();
+        let error = acc.zero_output_prefix(&mut output, 1).unwrap_err();
+        assert_eq!(error.fallback_reason(), Some(reason));
+        assert_eq!(output.to_vec().unwrap(), [7.0]);
         let input = GpuBuffer::from_slice(&[]).unwrap();
         let mut membrane = GpuBuffer::alloc(0).unwrap();
         let mut refractory = GpuBuffer::alloc(0).unwrap();
