@@ -59,13 +59,7 @@ fn synfire_nir_lif_exact_semantics_public_api_matches_pinned_norse_trace() {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let rows = synfire_rows();
     assert_eq!(rows.len(), 1000);
-    let dynamics = TemporalDynamics {
-        lif_decay: 0.96, // 1 - dt/tau = 1 - 1e-4/0.0025
-        lif_threshold: 0.1,
-        lif_reset: 0.0,
-        lif_refractory_ticks: 0,
-        ..TemporalDynamics::default()
-    };
+    let dynamics = norse_dynamics();
     let mut membrane = GpuBuffer::from_slice(&[0.0f32]).unwrap();
     let mut refractory = GpuBuffer::from_slice(&[0u32]).unwrap();
     let mut spikes = GpuBuffer::<u32>::alloc(1).unwrap();
@@ -93,64 +87,39 @@ fn synfire_nir_lif_exact_semantics_public_api_matches_pinned_norse_trace() {
     }
 }
 
-struct SpikenautReference {
-    weights: Vec<Vec<f32>>,
-    decay: Vec<f32>,
-    threshold: Vec<f32>,
-    v: Vec<f32>,
-    output_weights: Vec<f32>,
-    output: [f32; 3],
-}
-
-impl SpikenautReference {
-    fn new() -> Self {
-        let hidden = decode_q88_file(HIDDEN_Q88);
-        Self {
-            weights: hidden.chunks_exact(16).map(<[_]>::to_vec).collect(),
-            decay: decode_q88_file(DECAYS_Q88),
-            threshold: decode_q88_file(THRESHOLDS_Q88),
-            v: vec![0.0; 16],
-            output_weights: decode_q88_file(OUTPUT_Q88),
-            output: [0.0; 3],
-        }
-    }
-
-    fn step(&mut self, stim: &[f32; 16]) -> Vec<u32> {
-        let mut spikes = vec![0u32; 16];
-        for n in 0..16 {
-            // Port of tools/hamming_lif.py:_weighted_input at the pinned commit:
-            // rounded multiply and rounded addition in input-index order.
-            let mut input = 0.0f32;
-            for c in 0..16 {
-                let product = self.weights[n][c] * stim[c];
-                input += product;
-            }
-            if n >= 12 {
-                input += 0.05; // pinned exp-024 Dale inhibitory drive
-            }
-            let decayed = self.decay[n] * self.v[n];
-            self.v[n] = decayed + input;
-            if self.v[n] >= self.threshold[n] {
-                spikes[n] = 1;
-                self.v[n] = 0.0;
-            }
-        }
-        self.update_readout(&spikes);
-        spikes
-    }
-    fn update_readout(&mut self, spikes: &[u32]) {
-        for (weights, _) in self
-            .output_weights
-            .chunks_exact(3)
-            .zip(spikes)
-            .filter(|(_, spike)| **spike != 0)
-        {
-            for (out, weight) in self.output.iter_mut().zip(weights) {
-                *out += weight;
-            }
-        }
+fn norse_dynamics() -> TemporalDynamics {
+    TemporalDynamics {
+        lif_decay: 0.96,
+        lif_threshold: 0.1_f32.next_up(), // strict Norse threshold with a >= kernel
+        lif_reset: 0.0,
+        lif_refractory_ticks: 0,
+        ..TemporalDynamics::default()
     }
 }
+
+#[test]
+#[ignore] // requires GPU
+fn norse_threshold_equality_preserves_voltage() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let mut membrane = GpuBuffer::alloc(2).unwrap();
+    let mut refractory = GpuBuffer::alloc(2).unwrap();
+    let mut spikes = GpuBuffer::alloc(2).unwrap();
+    let input = GpuBuffer::from_slice(&[0.1, 0.1_f32.next_up()]).unwrap();
+    acc.lif_step_with_dynamics(
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes,
+        },
+        &input,
+        norse_dynamics(),
+    )
+    .unwrap();
+    assert_eq!(spikes.to_vec().unwrap(), [0, 1]);
+    assert_eq!(membrane.to_vec().unwrap(), [0.1, 0.0]);
+}
+
+const TRACE: &str = include_str!("fixtures/snn/spikenaut/trace.csv");
 
 fn spikenaut_stimulus(t: usize) -> [f32; 16] {
     let base = [0.8f32, 0.5, 0.3, 0.6, 0.45];
@@ -229,7 +198,15 @@ impl DeviceBank {
     }
 
     fn step(&mut self, acc: &GpuAccelerator, stimulus: &[f32]) {
-        let input = GpuBuffer::from_slice(stimulus).unwrap();
+        self.try_step(acc, stimulus).unwrap();
+    }
+
+    fn try_step(
+        &mut self,
+        acc: &GpuAccelerator,
+        stimulus: &[f32],
+    ) -> Result<(), myelin_accelerator::GpuError> {
+        let input = GpuBuffer::from_slice(stimulus)?;
         acc.lif_step_weighted_per_neuron(
             LifState {
                 membrane: &mut self.membrane,
@@ -247,7 +224,6 @@ impl DeviceBank {
                 refractory_ticks: 0,
             },
         )
-        .unwrap();
     }
 }
 
@@ -257,33 +233,67 @@ fn spikenaut_bank_exact_hidden_and_readout_semantics_public_api() {
     let acc = GpuAccelerator::require_gpu().unwrap();
     let (weights17, decay, threshold, output_rows) = spikenaut_matrices();
     let mut hidden = DeviceBank::new(&weights17, &decay, &threshold);
-    // Unit decay and an unreachable threshold turn this bank into a readout accumulator.
-    let mut readout = DeviceBank::new(&output_rows, &[1.0; 3], &[f32::MAX; 3]);
-    let mut reference = SpikenautReference::new();
-    for t in 0..96 {
+    // Project only the current tick, as in the training sidecar.
+    let mut readout = DeviceBank::new(&output_rows, &[0.0; 3], &[f32::MAX; 3]);
+    assert_eq!(TRACE.lines().count(), 96);
+    for (t, row) in TRACE.lines().enumerate() {
+        let values: Vec<f32> = row.split(',').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(values.len(), 36);
+        assert_eq!(values[0], t as f32);
         let stim16 = spikenaut_stimulus(t);
         let mut stim17 = stim16.to_vec();
         stim17.push(1.0);
         hidden.step(&acc, &stim17);
-        let expected_spikes = reference.step(&stim16);
+        let expected_spikes: Vec<u32> = values[1..17].iter().map(|&v| v as u32).collect();
         let got_spikes = hidden.spikes.to_vec().unwrap();
         assert_eq!(
             got_spikes, expected_spikes,
             "hidden spikes differ at tick {t}"
         );
-        check_hidden_membrane(&hidden.membrane.to_vec().unwrap(), &reference.v, t);
+        check_hidden_membrane(&hidden.membrane.to_vec().unwrap(), &values[17..33], t);
         let spike_current: Vec<f32> = got_spikes.iter().map(|&x| x as f32).collect();
         readout.step(&acc, &spike_current);
+        let got_output = readout.membrane.to_vec().unwrap();
+        for (got, expected) in got_output.iter().zip(&values[33..]) {
+            assert!(
+                (got - expected).abs() <= 1.0e-5,
+                "tick {t}: {got} != {expected}"
+            );
+        }
     }
+}
 
-    let got_output = readout.membrane.to_vec().unwrap();
-    for o in 0..3 {
-        assert!(
-            (got_output[o] - reference.output[o]).abs() <= 1.0e-5,
-            "readout output {o}: gpu={} reference={}",
-            got_output[o],
-            reference.output[o]
-        );
+#[test]
+#[ignore] // requires GPU
+fn distinct_thresholds_separate_equal_voltages() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let mut bank = DeviceBank::new(&[0.5, 0.5], &[0.0; 2], &[0.25, 0.75]);
+    bank.step(&acc, &[1.0]);
+    assert_eq!(bank.spikes.to_vec().unwrap(), [1, 0]);
+    assert_eq!(bank.membrane.to_vec().unwrap(), [0.0, 0.5]);
+}
+
+#[test]
+#[ignore] // requires GPU
+fn short_coefficients_leave_state_unchanged() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let short = &[0.5f32][..];
+    let full = &[0.5f32, 0.5][..];
+    for (decay, threshold) in [(short, full), (full, short)] {
+        let mut bank = DeviceBank::new(&[1.0; 2], full, full);
+        bank.membrane.upload(&[0.25, 0.75]).unwrap();
+        bank.refractory.upload(&[1, 2]).unwrap();
+        bank.spikes.upload(&[1, 0]).unwrap();
+        bank.decay = GpuBuffer::from_slice(decay).unwrap();
+        bank.threshold = GpuBuffer::from_slice(threshold).unwrap();
+        let result = bank.try_step(&acc, &[1.0]);
+        assert!(matches!(
+            result,
+            Err(myelin_accelerator::GpuError::InvalidInput(_))
+        ));
+        assert_eq!(bank.membrane.to_vec().unwrap(), [0.25, 0.75]);
+        assert_eq!(bank.refractory.to_vec().unwrap(), [1, 2]);
+        assert_eq!(bank.spikes.to_vec().unwrap(), [1, 0]);
     }
 }
 

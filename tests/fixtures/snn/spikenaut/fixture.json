@@ -17,6 +17,14 @@
     "copyright": "Copyright (c) 2026 Raul Montoya Cardenas",
     "inspected": "2026-09-29"
   },
+  "interoperability_trace": {
+    "file": "trace.csv",
+    "sha256": "8e33f577e46f180ba173064938b12c6ac9fae3e0df41d5198f299ec406d74e9f",
+    "ticks": 96,
+    "generator": "tools/generate_spikenaut_trace.py",
+    "stepper": "tools/hamming_lif.py:keep_lif_step",
+    "readout": "rmems/SynapticDistill.jl@a1fa491c70397b96967ba6cf8f08c2ce2fbb2fb7:scripts/spikenaut_train.jl"
+  },
   "interoperability_parameters": [
     {"file": "parameters.mem", "sha256": "2aff910820757f7015f7097dae0aa00f631fc49d2a5df912b35ba92e309f7a70", "word_count": 16},
     {"file": "parameters_decay.mem", "sha256": "bbb575d31ebd5e0386037c3421d17212b3645522f4e64d02272bb5d6abc0610d", "word_count": 16},

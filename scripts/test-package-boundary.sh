@@ -41,6 +41,7 @@ printf '%s\n' \
   'tests/ternary_gpu.rs' \
   'tests/test_release_prep.py' \
   'tests/fixtures/snn/README.md' \
+  'tests/fixtures/snn/spikenaut/trace.csv' \
   'tests/fixtures/snn/spikenaut/fixture.json' \
   'tests/fixtures/snn/spikenaut/parameters_weights.mem' \
   'docs/ARCHITECTURE.md' \

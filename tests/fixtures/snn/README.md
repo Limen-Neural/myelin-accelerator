@@ -8,7 +8,7 @@ source models' own dynamics. See `docs/SNN_COMPATIBILITY.md`.
 
 | Directory | Source | Checked-in content |
 |-----------|--------|--------------------|
-| `spikenaut/` | `rmems/Spikenaut-SNN` @ `6965e12a` (HF `da93893d`) | hidden/threshold/decay/output `.mem` files byte-for-byte + `fixture.json` |
+| `spikenaut/` | `rmems/Spikenaut-SNN` @ `6965e12a` (HF `da93893d`) | hidden/threshold/decay/output `.mem` files byte-for-byte + generated 96-tick `trace.csv` + `fixture.json` |
 | `synfire_lifneuron/` | Synfire `pabogdan/lifneuron:1.0.0` (= NIR `paper/01_lif/lif_norse.nir` @ `da0551da`) | `fixture.json` with derived scalars plus pinned BSD-3-Clause `lif_norse.csv`; raw `model.nir` is **not** checked in |
 
 Every checksum, revision, orientation and parameter in the `fixture.json`

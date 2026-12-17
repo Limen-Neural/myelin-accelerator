@@ -253,7 +253,8 @@ impl GpuAccelerator {
         input: WeightedInput<'_>,
         parameters: PerNeuronDynamics<'_>,
     ) -> GpuResult<()> {
-        let (n_neurons_i32, n_inputs_i32) = validate_per_neuron_step(&state, &input, &parameters)?;
+        let (n_neurons_i32, n_inputs_i32) =
+            validate_per_neuron_step(self, &state, &input, &parameters)?;
         let LifState {
             membrane,
             refractory,
@@ -271,25 +272,23 @@ impl GpuAccelerator {
         } = parameters;
         let n_neurons = membrane.len();
         let n_inputs = input_spikes.len();
-        let access = self.prepare_launch(
-            n_neurons,
-            [
-                membrane.usage(),
-                refractory.usage(),
-                spikes_out.usage(),
-                weights.usage_if(n_inputs != 0),
-                input_spikes.usage(),
-                decay.usage(),
-                threshold.usage(),
-            ],
-        )?;
         if n_neurons == 0 {
             return Ok(());
         }
-
+        let buffers = [
+            membrane.usage(),
+            refractory.usage(),
+            spikes_out.usage(),
+            weights.usage_if(n_inputs != 0),
+            input_spikes.usage(),
+            decay.usage(),
+            threshold.usage(),
+        ];
+        self.validate_buffer_owners(&buffers)?;
         let (func, shared_bytes) =
             self.weighted_lif_kernel("lif_step_weighted_per_neuron", n_inputs)?;
         let stream = self.ready_stream()?;
+        let access = super::LaunchAccess::prepare(stream, buffers.into_iter().flatten().collect())?;
         let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
 
         // SAFETY: pointer/scalar ordering matches the CUDA entry. Weight,
@@ -451,16 +450,18 @@ impl GpuAccelerator {
 }
 
 fn validate_per_neuron_step(
+    acc: &GpuAccelerator,
     state: &LifState<'_>,
     input: &WeightedInput<'_>,
     parameters: &PerNeuronDynamics<'_>,
 ) -> GpuResult<(i32, i32)> {
-    const OPERATION: &str = "lif_step_weighted_per_neuron";
     if !parameters.reset.is_finite() {
         return Err(GpuError::invalid_input(
             "lif_step_weighted_per_neuron: lif_reset must be finite",
         ));
     }
+    acc.require_ready()?;
+    const OPERATION: &str = "lif_step_weighted_per_neuron";
     let neurons = state.membrane.len();
     let inputs = input.input_spikes.len();
     GpuAccelerator::expect_len("decay", parameters.decay.len(), neurons)?;

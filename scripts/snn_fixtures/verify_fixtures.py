@@ -84,6 +84,10 @@ def decode_q88(text: str) -> list[int]:
 
 def verify_spikenaut_offline() -> tuple[dict, bytes]:
     card = json.loads((SPIKENAUT / "fixture.json").read_text())
+    trace = card["interoperability_trace"]
+    rows = (SPIKENAUT / trace["file"]).read_bytes()
+    check(sha256(rows) == trace["sha256"], "spikenaut: independent trace sha256")
+    check(len(rows.splitlines()) == trace["ticks"] == 96, "spikenaut: trace length")
     raw = (SPIKENAUT / card["weights"]["file"]).read_bytes()
     src, w = card["source"], card["weights"]
     check(sha256(raw) == src["sha256"], "spikenaut: checked-in .mem sha256")

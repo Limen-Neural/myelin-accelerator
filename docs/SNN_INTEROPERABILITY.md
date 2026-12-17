@@ -29,8 +29,11 @@ toward this interoperability result.
   myelin recurrence this is decay `1 - dt/tau = 0.96` and input gain
   `dt/tau = 0.04` after the affine projection.
 - Public execution: `lif_step_with_dynamics` with validated
-  `TemporalDynamics { lif_decay: 0.96, lif_threshold: 0.1, lif_reset: 0.0,
+  `TemporalDynamics { lif_decay: 0.96, lif_threshold: 0.1_f32.next_up(), lif_reset: 0.0,
   lif_refractory_ticks: 0, ..Default::default() }`.
+  [Norse uses a strictly positive step](https://github.com/norse/norse/blob/main/norse/torch/functional/heaviside.py).
+  The next representable threshold translates that rule to the CUDA kernel's
+  inclusive comparison. At exactly 0.1 the neuron retains its voltage.
 - Rule declared before evaluation: spike decisions must match exactly at all
   1000 upsampled ticks; membrane voltage may differ by at most `1e-6`
   absolute. The tolerance covers decimal round-trip in the CSV and different
@@ -64,16 +67,21 @@ toward this interoperability result.
   ticks. Input values are continuous analog currents.
 - Readout: the pinned 16x3 neuron-major output weights are transposed to the
   row-major `[3 x 16]` form required by the same public weighted-LIF primitive.
-  Setting decay to exactly 1.0, reset to 0.0, refractory to 0, and threshold
-  to `f32::MAX` makes that primitive a linear spike-weight accumulator,
-  `output += W_out @ hidden_spikes`. The upstream artifact does not assign a
-  class/decision meaning to rows 0-2; this test therefore compares numerical
-  accumulated output values only and makes no classifier or quality claim.
+  With zero decay and reset, no refractory ticks and threshold `f32::MAX`,
+  this computes `output[t] = W_out @ hidden_spikes[t]` at every tick, matching
+  the [pinned training sidecar](https://github.com/rmems/SynapticDistill.jl/blob/a1fa491c70397b96967ba6cf8f08c2ce2fbb2fb7/scripts/spikenaut_train.jl#L674-L684).
+- The checked-in `spikenaut/trace.csv` contains the zero-based tick, 16 spikes,
+  16 post-reset voltages and three predictions. Regenerate it from the repository
+  root with `python tools/generate_spikenaut_trace.py /path/to/Spikenaut-SNN`.
+  The generator reads the pinned Python modules directly from Git. Each tick
+  halves input j when `(tick + j) % 4 == 0` using base values
+  `[0.8, 0.5, 0.3, 0.6, 0.45]`. The final projection is
+  `[2.9921875, 2.125, 0.4296875]`.
 - Rule declared before evaluation: hidden spike vectors must match exactly at
   every tick. Hidden membrane values may differ by at most `2e-5` absolute
   because the Python reference rounds each multiply and addition separately
   while the CUDA kernel uses fused multiply-add in the dot product and state
-  update. Final readout values may differ by at most `1e-5` absolute for the
+  update. Per-tick readout values may differ by at most `1e-5` absolute for the
   same reason. Tolerances were not relaxed after observing the result.
 
 ## Hardware evidence recorded for this work
@@ -85,21 +93,21 @@ cargo test --locked --features cuda --test external_semantics_gpu -- \
   --ignored --nocapture --test-threads=1
 ```
 
-passed all four ignored GPU tests. CPU-only `cargo test` does not claim device
+passed all seven ignored GPU tests. CPU-only `cargo test` does not claim device
 execution; the ignored test output is the hardware evidence.
 
 ## Compatibility matrix
 
 | | Synfire/NIR lifneuron | Spikenaut merged_v2 |
 |---|---|---|
-| Topology | 1 input -> 1x1 affine -> 1 LIF -> output | 16 analog inputs -> 16 LIF -> 16x3 linear readout accumulator |
+| Topology | 1 input -> 1x1 affine -> 1 LIF -> output | 16 analog inputs -> 16 LIF -> 16x3 linear readout projection |
 | Input | Binary `d0`, 10x zero-upsampled, affine identity, `dt/tau` current gain | Deterministic analog currents on axons 0-4; axons 5-15 zero; constant inhibitory drive embedded as channel 16 |
 | Timestep | `dt = 1e-4` s, 1000 ticks | 1 kHz discrete ticks, 96 replay ticks in the qualification test |
 | Neuron rule | Euler LIF equivalent: `v = 0.96*v + 0.04*I`; threshold 0.1; reset 0; no refractory | `v = decay_n*v + W_n @ stim`; per-neuron Q8.8 decay/threshold; reset 0; no refractory |
-| Public operation | `lif_step_with_dynamics` | `lif_step_weighted_per_neuron` for hidden layer and readout accumulator |
+| Public operation | `lif_step_with_dynamics` | `lif_step_weighted_per_neuron` for hidden layer and readout projection |
 | Spike rule | exact equality, all ticks | exact equality, all ticks |
-| State/output rule | membrane abs tolerance `1e-6` | membrane abs `2e-5`; final readout abs `1e-5` |
-| Oracle | upstream `lif_norse.csv` at pinned NIR commit | direct Rust port of upstream `tools/hamming_lif.py` recurrence at pinned Spikenaut commit |
+| State/output rule | membrane abs tolerance `1e-6` | membrane abs `2e-5`; per-tick readout abs `1e-5` |
+| Oracle | upstream `lif_norse.csv` at pinned NIR commit | pinned Python stepper trace with independent Q8.8 decoding |
 
 ## Unsupported / non-claims
 
@@ -110,6 +118,6 @@ execution; the ignored test output is the hardware evidence.
   `learn=false` health-eval recurrence used here.
 - Spikenaut's upstream repository explicitly does not define a decision
   contract for readout rows 0-2. The qualification compares numerical readout
-  accumulations only; it does not claim a classifier decision or accuracy.
+  projections only; it does not claim a classifier decision or accuracy.
 - Passing these two pinned fixtures does not imply support for all LIF/SNN
   models.
