@@ -449,6 +449,28 @@ mod tests {
 
     #[test]
     #[ignore] // requires GPU + driver ≥ 570
+    fn optional_lookup_keeps_present_symbols_and_skips_absent_ones() {
+        let _ctx = GpuContext::init().unwrap();
+        let spec = ModuleSpec {
+            funcs: &["lif_step"],
+            optional_funcs: &["gif_step_weighted", "missing_optional_test_symbol"],
+            ..MODULE_SPECS[0]
+        };
+        let mut kernels = KernelModule {
+            modules: HashMap::new(),
+            func_map: HashMap::new(),
+        };
+        KernelModule::load_and_map(&mut kernels.modules, &mut kernels.func_map, &spec).unwrap();
+        assert!(kernels.get_function("lif_step").is_ok());
+        assert!(kernels.get_function("gif_step_weighted").is_ok());
+        assert!(
+            matches!(kernels.get_function("missing_optional_test_symbol"),
+            Err(GpuError::KernelNotFound(name)) if name == "missing_optional_test_symbol")
+        );
+    }
+
+    #[test]
+    #[ignore] // requires GPU
     fn test_load_kernels() {
         let _ctx = GpuContext::init().expect("Failed to initialize GPU context");
         let kernels = KernelModule::load().expect("Failed to load kernels");

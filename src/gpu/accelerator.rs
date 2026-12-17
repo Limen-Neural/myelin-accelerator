@@ -395,7 +395,7 @@ impl GpuAccelerator {
             .stream
             .as_ref()
             .ok_or_else(|| self.unavailable_error())?;
-        self.prepare_launch(count, [output.usage()])?.record()?;
+        self.validate_buffer_owners(&[output.usage()])?;
         // SAFETY: output and stream remain alive until the synchronization
         // below completes; all accelerator work uses this same stream.
         unsafe { output.zero_prefix_on(count, stream) }?;

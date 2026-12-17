@@ -120,10 +120,9 @@ fn host_access(access: &Mutex<Access>) -> GpuResult<MutexGuard<'_, Access>> {
     Ok(guard)
 }
 
-impl<'a> BufferUse<'a> {
-    fn prepare(self, stream: &'a Stream) -> GpuResult<StreamAccess<'a>> {
-        let mut state = self
-            .access
+impl Access {
+    fn prepare<'a>(access: &'a Mutex<Access>, stream: &'a Stream) -> GpuResult<StreamAccess<'a>> {
+        let mut state = access
             .lock()
             .map_err(|_| GpuError::CudaError("buffer access lock poisoned".into()))?;
         let id = stream.as_inner() as usize;
@@ -158,7 +157,7 @@ impl<'a> LaunchAccess<'a> {
         buffers.dedup_by_key(|buffer| std::ptr::from_ref(buffer.access));
         buffers
             .into_iter()
-            .map(|buffer| buffer.prepare(stream))
+            .map(|buffer| Access::prepare(buffer.access, stream))
             .collect::<GpuResult<_>>()
             .map(Self)
     }
@@ -436,11 +435,13 @@ impl GpuBuffer<f32> {
         if count == 0 {
             return Ok(());
         }
+        let access = Access::prepare(&self.access, stream)?;
         let mut prefix = self.inner.index(0..count);
         // SAFETY: the caller guarantees that the buffer and stream remain live
         // and that no unordered access to the prefix occurs before completion.
         unsafe { prefix.set_zero_async(stream) }
             .map_err(|e| GpuError::MemoryError(format!("zero_prefix_on: {e:?}")))
+            .and(access.record())
     }
 }
 
