@@ -31,10 +31,9 @@ impl GpuAccelerator {
         let pass1 = self.routing_function("fused_routing_pass1")?;
         let pass2 = self.routing_function("fused_routing_pass2")?;
         let grid = Self::routing_grid(params.n_nodes);
-        let top_k_probabilities = outputs
-            .top_k_probabilities
-            .as_ref()
-            .map_or_else(cust::memory::DevicePointer::null, |b| b.as_device_ptr());
+        let probabilities = outputs.top_k_probabilities.as_ref();
+        let top_k_probabilities =
+            probabilities.map_or_else(cust::memory::DevicePointer::null, |b| b.as_device_ptr());
         let access = self.prepare_launch(
             1,
             [
@@ -46,10 +45,7 @@ impl GpuAccelerator {
                 outputs.entropy_max.usage(),
                 outputs.selected_index.usage(),
                 outputs.selected_score.usage(),
-                outputs
-                    .top_k_probabilities
-                    .as_ref()
-                    .and_then(|b| b.usage_if(grid != 0)),
+                probabilities.and_then(|b| b.usage_if(grid != 0)),
             ],
         )?;
         let result = self.with_routing_scratch(grid.max(1) as usize, |scratch, stream| {
