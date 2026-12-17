@@ -5,7 +5,7 @@ use super::{GpuAccelerator, LaunchShape};
 use crate::gif::TemporalDynamics;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::{BufferUse, GpuBuffer};
-use crate::{LifState, WeightedInput};
+use crate::{LifState, PerNeuronDynamics, WeightedInput};
 use cust::launch;
 
 const LIF_BLOCK_SIZE: u32 = 256;
@@ -178,6 +178,14 @@ impl GpuAccelerator {
             return Ok(());
         }
 
+        let buffers = [
+            membrane.usage(),
+            refractory.usage(),
+            spikes_out.usage(),
+            weights.usage_if(n_inputs != 0),
+            input_spikes.usage(),
+        ];
+        self.validate_buffer_owners(&buffers)?;
         let (func, shared_bytes) = self.weighted_lif_kernel("lif_step_weighted", n_inputs)?;
         let stream = self.ready_stream()?;
         let access = super::LaunchAccess::prepare(stream, buffers.into_iter().flatten().collect())?;
@@ -215,75 +223,35 @@ impl GpuAccelerator {
         )
     }
 
-    fn weighted_lif_kernel(
-        &self,
-        name: &'static str,
-        n_inputs: usize,
-    ) -> GpuResult<(cust::function::Function<'_>, u32)> {
-        let shared_bytes = lif_weighted_shared_bytes(n_inputs)?;
-        let limit = Self::shared_memory_opt_in_limit()?;
-        if shared_bytes > limit {
-            return Err(GpuError::invalid_input(format!(
-                "{name}: dynamic shared-memory size {shared_bytes} exceeds device opt-in limit {limit}; reduce n_inputs"
-            )));
-        }
-        let func = self.kernels()?.get_function(name)?;
-        if shared_bytes > DEFAULT_DYNAMIC_SHARED_MEM_BYTES {
-            Self::opt_in_dynamic_shared_mem(&func, shared_bytes, name)?;
-        }
-        Ok((func, shared_bytes))
-    }
-
     /// One weighted analog-current LIF tick with per-neuron decay and
     /// threshold vectors plus scalar reset/refractory behavior.
     ///
     /// `membrane.len()` is the neuron count and `input_spikes.len()` is the
     /// input width. Despite the historical buffer name, input values may be
-    /// continuous analog currents. `decay` and `threshold` must contain one
-    /// finite value per neuron. Synchronizes before returning.
-    #[allow(clippy::too_many_arguments)]
+    /// continuous analog currents. Callers must supply a finite threshold and
+    /// a decay in [0, 1] for each neuron. The wrapper validates buffer lengths
+    /// and the scalar reset, but does not read back device coefficients to
+    /// validate their values. Synchronizes before returning.
     pub fn lif_step_weighted_per_neuron(
         &self,
-        membrane: &mut GpuBuffer<f32>,
-        weights: &GpuBuffer<f32>,
-        input_spikes: &GpuBuffer<f32>,
-        decay: &GpuBuffer<f32>,
-        threshold: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
-        lif_reset: f32,
-        lif_refractory_ticks: u32,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
+        parameters: PerNeuronDynamics<'_>,
     ) -> GpuResult<()> {
-        let launch_result = self.lif_step_weighted_per_neuron_async(
-            membrane,
-            weights,
-            input_spikes,
-            decay,
-            threshold,
-            refractory,
-            spikes_out,
-            lif_reset,
-            lif_refractory_ticks,
-        );
+        let launch_result = self.lif_step_weighted_per_neuron_async(state, input, parameters);
         let sync_result = self.synchronize();
         launch_result?;
         sync_result
     }
 
     /// Enqueue [`Self::lif_step_weighted_per_neuron`]; synchronize before
-    /// reading or reusing the buffers.
-    #[allow(clippy::too_many_arguments)]
+    /// reading or reusing the buffers. The caller is responsible for the
+    /// device coefficient values described above. Only their lengths are checked.
     pub fn lif_step_weighted_per_neuron_async(
         &self,
-        membrane: &mut GpuBuffer<f32>,
-        weights: &GpuBuffer<f32>,
-        input_spikes: &GpuBuffer<f32>,
-        decay: &GpuBuffer<f32>,
-        threshold: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
-        lif_reset: f32,
-        lif_refractory_ticks: u32,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
+        parameters: PerNeuronDynamics<'_>,
     ) -> GpuResult<()> {
         let (n_neurons_i32, n_inputs_i32) = validate_per_neuron_step(&state, &input, &parameters)?;
         let LifState {
@@ -303,7 +271,18 @@ impl GpuAccelerator {
         } = parameters;
         let n_neurons = membrane.len();
         let n_inputs = input_spikes.len();
-        self.require_ready()?;
+        let access = self.prepare_launch(
+            n_neurons,
+            [
+                membrane.usage(),
+                refractory.usage(),
+                spikes_out.usage(),
+                weights.usage_if(n_inputs != 0),
+                input_spikes.usage(),
+                decay.usage(),
+                threshold.usage(),
+            ],
+        )?;
         if n_neurons == 0 {
             return Ok(());
         }
@@ -318,7 +297,7 @@ impl GpuAccelerator {
         // shared memory exactly covers the input tile, with device opt-in
         // performed when required. The grid covers every neuron and buffers
         // remain alive until synchronization as documented above.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<grid, LIF_BLOCK_SIZE, shared_bytes, stream>>>(
                 membrane.as_device_ptr(),
                 weights.as_device_ptr(),
@@ -332,9 +311,16 @@ impl GpuAccelerator {
                 lif_reset,
                 lif_refractory_ticks,
             ))
-            .map_err(|e| Self::launch_error("lif_step_weighted_per_neuron", e))?;
-        }
-        Ok(())
+        };
+        access.finish(
+            result,
+            lif_failure(
+                "lif_step_weighted_per_neuron",
+                grid,
+                n_neurons,
+                shared_bytes,
+            ),
+        )
     }
 
     fn weighted_lif_kernel(

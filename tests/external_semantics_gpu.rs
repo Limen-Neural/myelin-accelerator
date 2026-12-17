@@ -8,6 +8,7 @@
 
 use myelin_accelerator::gif::TemporalDynamics;
 use myelin_accelerator::{GpuAccelerator, GpuBuffer};
+use myelin_accelerator::{LifState, PerNeuronDynamics, WeightedInput};
 
 const SYNFIRE_CSV: &str = include_str!("fixtures/snn/synfire_lifneuron/lif_norse.csv");
 const HIDDEN_Q88: &str = include_str!("fixtures/snn/spikenaut/parameters_weights.mem");
@@ -29,13 +30,25 @@ fn decode_q88_file(text: &str) -> Vec<f32> {
 fn synfire_rows() -> Vec<(f32, f32, f32)> {
     SYNFIRE_CSV
         .lines()
-        .map(|line| {
-            let mut fields = line.split(',').map(|x| x.parse::<f32>().unwrap());
-            (
-                fields.next().unwrap(),
-                fields.next().unwrap(),
-                fields.next().unwrap(),
-            )
+        .enumerate()
+        .map(|(row, line)| {
+            let mut fields = line.split(',');
+            let mut read = |field| {
+                fields
+                    .next()
+                    .unwrap_or_else(|| panic!("lif_norse.csv row {}: missing {field}", row + 1))
+                    .parse::<f32>()
+                    .unwrap_or_else(|err| {
+                        panic!("lif_norse.csv row {}: invalid {field}: {err}", row + 1)
+                    })
+            };
+            let values = (read("input"), read("membrane"), read("spike"));
+            assert!(
+                fields.next().is_none(),
+                "lif_norse.csv row {}: extra field",
+                row + 1
+            );
+            values
         })
         .collect()
 }
@@ -61,10 +74,12 @@ fn synfire_nir_lif_exact_semantics_public_api_matches_pinned_norse_trace() {
         // Host affine projection is w=1,b=0; the LIF input gain is dt/tau=0.04.
         let current = GpuBuffer::from_slice(&[input * 0.04]).unwrap();
         acc.lif_step_with_dynamics(
-            &mut membrane,
+            LifState {
+                membrane: &mut membrane,
+                refractory: &mut refractory,
+                spikes_out: &mut spikes,
+            },
             &current,
-            &mut refractory,
-            &mut spikes,
             dynamics,
         )
         .unwrap();
@@ -284,15 +299,21 @@ fn weighted_per_neuron_lif_uses_distinct_decay_values() {
     let mut refractory = GpuBuffer::<u32>::alloc(2).unwrap();
     let mut spikes = GpuBuffer::<u32>::alloc(2).unwrap();
     acc.lif_step_weighted_per_neuron(
-        &mut membrane,
-        &weights,
-        &input,
-        &decay,
-        &threshold,
-        &mut refractory,
-        &mut spikes,
-        0.0,
-        0,
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes,
+        },
+        WeightedInput {
+            weights: &weights,
+            input_spikes: &input,
+        },
+        PerNeuronDynamics {
+            decay: &decay,
+            threshold: &threshold,
+            reset: 0.0,
+            refractory_ticks: 0,
+        },
     )
     .unwrap();
     assert_eq!(membrane.to_vec().unwrap(), [0.125, 0.375]);
@@ -308,15 +329,21 @@ fn empty_per_neuron_lif_leaves_output_tails_intact() {
     let mut refractory = GpuBuffer::from_slice(&[2u32]).unwrap();
     let mut spikes = GpuBuffer::from_slice(&[3u32]).unwrap();
     acc.lif_step_weighted_per_neuron(
-        &mut membrane,
-        &empty,
-        &empty,
-        &empty,
-        &empty,
-        &mut refractory,
-        &mut spikes,
-        0.0,
-        0,
+        LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes,
+        },
+        WeightedInput {
+            weights: &empty,
+            input_spikes: &empty,
+        },
+        PerNeuronDynamics {
+            decay: &empty,
+            threshold: &empty,
+            reset: 0.0,
+            refractory_ticks: 0,
+        },
     )
     .unwrap();
     assert_eq!(refractory.to_vec().unwrap(), [2]);
