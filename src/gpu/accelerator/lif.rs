@@ -33,6 +33,7 @@ impl GpuAccelerator {
         state: LifState<'_>,
         input_current: &GpuBuffer<f32>,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let LifState {
             membrane,
             refractory,
@@ -100,6 +101,7 @@ impl GpuAccelerator {
         state: LifState<'_>,
         input: WeightedInput<'_>,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let LifState {
             membrane,
             refractory,
@@ -205,6 +207,7 @@ impl GpuAccelerator {
         spikes: &GpuBuffer<f32>,
         alpha: f32,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let n_neurons = rates.len();
         Self::expect_len("spikes", spikes.len(), n_neurons)?;
         self.launch_neuron_update(
@@ -242,6 +245,7 @@ impl GpuAccelerator {
         membrane: &mut GpuBuffer<f32>,
         v_reset: f32,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let n_neurons = membrane.len();
         self.launch_neuron_update(
             NeuronUpdate {

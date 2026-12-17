@@ -636,6 +636,28 @@ mod tests {
 
     #[test]
     #[ignore] // requires GPU
+    fn poisson_observes_reset_on_another_stream() {
+        if forced_blocking() {
+            return;
+        }
+        let writer = GpuAccelerator::require_gpu().unwrap();
+        let reader = GpuAccelerator::require_gpu().unwrap();
+        let mut stimuli = GpuBuffer::from_slice(&[1.0f32; 32]).unwrap();
+        let mut spikes = GpuBuffer::alloc(32).unwrap();
+        let release = gate_stream(&writer);
+        writer.reset_membrane_async(&mut stimuli, 0.0).unwrap();
+        reader
+            .poisson_encode_async(&stimuli, &mut spikes, 42)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        release.send(()).unwrap();
+        reader.synchronize().unwrap();
+        writer.synchronize().unwrap();
+        assert_eq!(spikes.to_vec().unwrap(), [0; 32]);
+    }
+
+    #[test]
+    #[ignore] // requires GPU
     fn score_read_precedes_cross_stream_flip() {
         use cust::event::{Event, EventFlags, EventStatus};
         if forced_blocking() {
@@ -840,6 +862,22 @@ mod tests {
             detail,
         );
         GpuAccelerator::cpu_fallback(report)
+    }
+
+    #[test]
+    fn invalid_walksat_shapes_preserve_cpu_fallback() {
+        let reason = FallbackReason::DriverRuntimeFailure;
+        let acc = fallback_accelerator(reason, "no device");
+        let mut assignment = GpuBuffer::alloc(0).unwrap();
+        let mut scores = GpuBuffer::alloc(0).unwrap();
+        let clauses = GpuBuffer::alloc(0).unwrap();
+        for result in [
+            acc.satsolver_init_async(&mut assignment, &mut scores, &clauses, 1, 1, 1, 1, 7),
+            acc.satsolver_step_async(&mut assignment, &mut scores, &clauses, 1, 1, 1, 1, 8),
+            acc.satsolver_check_solution_async(&scores, &mut assignment, 1),
+        ] {
+            assert_eq!(result.unwrap_err().fallback_reason(), Some(reason));
+        }
     }
 
     #[test]

@@ -42,6 +42,7 @@ macro_rules! walksat_operation {
             clause_len: i32,
             seed: u32,
         ) -> GpuResult<()> {
+            self.require_ready()?;
             let kernel = stringify!($sync);
             validate_walksat_args(
                 kernel, [assignment.len(), scores.len(), clauses.len()],
@@ -126,6 +127,7 @@ impl GpuAccelerator {
         solved: &mut GpuBuffer<u8>,
         n_walkers: i32,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         self.validate_solution_buffers(scores, solved, n_walkers)?;
         let access = self.prepare_launch(n_walkers as usize, [scores.usage(), solved.usage()])?;
         if n_walkers == 0 {

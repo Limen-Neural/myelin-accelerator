@@ -130,7 +130,7 @@ impl AllocationContext {
         let error = |e| GpuError::CudaError(format!("allocation context: {e:?}"));
         let current = CurrentContext::get_current().map_err(error)?;
         let device = cust::context::CurrentContext::get_device().map_err(error)?;
-        // A current context with an inactive primary must be legacy. Do not
+        // A live context with an inactive primary must be legacy. Do not
         // activate a second context (forbidden in exclusive-process mode).
         let mut flags = 0;
         let mut active = 0;
@@ -145,7 +145,14 @@ impl AllocationContext {
             )));
         }
         if active == 0 {
-            return Ok(Self::Foreign);
+            // A reset primary can still be bound. Query a resource that
+            // requires a live context before treating the binding as legacy.
+            use cust::context::legacy::ResourceLimit;
+            match CurrentContext::get_resource_limit(ResourceLimit::StackSize) {
+                Ok(_) => return Ok(Self::Foreign),
+                Err(cust::error::CudaError::ContextIsDestroyed) => {}
+                Err(e) => return Err(error(e)),
+            }
         }
         // Context::new retains the primary context and makes it current.
         // Restore a caller-owned legacy binding before allocating in it.
