@@ -119,9 +119,7 @@ impl GpuAccelerator {
             refractory.len(),
             spikes_out.len(),
         )?;
-        let n_inputs_i32 = kernel_dimension("lif_step_weighted", "n_inputs", n_inputs)?;
-        let weight_elements = matrix_elements("lif_step_weighted weights", n_neurons, n_inputs)?;
-        Self::expect_len("weights", weights.len(), weight_elements)?;
+        let n_inputs_i32 = validate_weighted_inputs(n_neurons, n_inputs, weights.len())?;
         if n_neurons == 0 {
             return Ok(());
         }
@@ -291,6 +289,13 @@ impl GpuAccelerator {
             lif_failure(name, grid, update.count, 0),
         )
     }
+}
+
+fn validate_weighted_inputs(neurons: usize, inputs: usize, weights: usize) -> GpuResult<i32> {
+    let width = kernel_dimension("lif_step_weighted", "n_inputs", inputs)?;
+    let elements = matrix_elements("lif_step_weighted weights", neurons, inputs)?;
+    GpuAccelerator::expect_len("weights", weights, elements)?;
+    Ok(width)
 }
 
 fn lif_failure(
