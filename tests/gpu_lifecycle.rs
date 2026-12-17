@@ -89,6 +89,34 @@ fn public_reset_rejects_a_foreign_allocation_with_accelerator_current() {
 
 #[test]
 #[ignore] // requires GPU
+fn empty_entropy_preserves_sum_when_max_is_foreign() {
+    let gpu = GpuAccelerator::require_gpu().unwrap();
+    let primary = CurrentContext::get_current().unwrap();
+    let mut sum = GpuBuffer::from_slice(&[7.0f32]).unwrap();
+    let probabilities = GpuBuffer::alloc(0).unwrap();
+    let other = caller_context();
+    let mut max = GpuBuffer::from_slice(&[2.0f32]).unwrap();
+    CurrentContext::set_current(&primary).unwrap();
+    let result = gpu.routing_entropy_reduce(myelin_accelerator::routing::RoutingEntropyRequest {
+        probabilities: &probabilities,
+        entropy_sum: &mut sum,
+        entropy_max: &mut max,
+        n_nodes: 0,
+        n_routes: 1,
+    });
+    CurrentContext::set_current(&other).unwrap();
+    drop(max);
+    drop(other);
+    CurrentContext::set_current(&primary).unwrap();
+    assert!(matches!(
+        result,
+        Err(myelin_accelerator::GpuError::InvalidInput(_))
+    ));
+    assert_eq!(sum.to_vec().unwrap(), [7.0]);
+}
+
+#[test]
+#[ignore] // requires GPU
 fn walksat_checks_only_accessed_foreign_buffers() {
     let gpu = GpuAccelerator::require_gpu().unwrap();
     let primary = CurrentContext::get_current().unwrap();

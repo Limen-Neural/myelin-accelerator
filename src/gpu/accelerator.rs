@@ -269,15 +269,29 @@ impl GpuAccelerator {
         if count == 0 {
             return Ok(LaunchAccess::empty());
         }
+        self.validate_buffer_owners(&buffers)?;
+        LaunchAccess::prepare(
+            self.ready_stream()?,
+            buffers.into_iter().flatten().collect(),
+        )
+    }
+
+    pub(super) fn validate_buffer_owners(
+        &self,
+        buffers: &[Option<BufferUse<'_>>],
+    ) -> GpuResult<()> {
         self.require_context_current()?;
         let owner = self._ctx.as_ref().expect("current context")._ctx.as_raw() as usize;
-        let buffers: Vec<_> = buffers.into_iter().flatten().collect();
-        if buffers.iter().any(|buffer| buffer.context != Some(owner)) {
+        if buffers
+            .iter()
+            .flatten()
+            .any(|buffer| buffer.context != Some(owner))
+        {
             return Err(GpuError::invalid_input(
                 "buffer belongs to a different CUDA context",
             ));
         }
-        LaunchAccess::prepare(self.ready_stream()?, buffers)
+        Ok(())
     }
 
     pub(crate) fn ptx_launch_error(

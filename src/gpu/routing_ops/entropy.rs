@@ -29,6 +29,8 @@ impl GpuAccelerator {
         let (nodes, routes, _) =
             validate_entropy_buffers(probabilities, entropy_sum, entropy_max, shape)?;
         if n_nodes == 0 {
+            // Validate both destinations before modifying either scalar.
+            self.validate_buffer_owners(&[entropy_sum.usage(), entropy_max.usage()])?;
             self.zero_output_prefix(entropy_sum, 1)?;
             return self.zero_output_prefix(entropy_max, 1);
         }
