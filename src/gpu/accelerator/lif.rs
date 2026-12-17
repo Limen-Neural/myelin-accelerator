@@ -126,19 +126,17 @@ impl GpuAccelerator {
             return Ok(());
         }
 
-        self.require_context_current()?;
+        let buffers = [
+            membrane.usage(),
+            refractory.usage(),
+            spikes_out.usage(),
+            weights.usage_if(n_inputs != 0),
+            input_spikes.usage(),
+        ];
+        self.validate_buffer_owners(&buffers)?;
         let (func, shared_bytes) = self.weighted_lif_kernel("lif_step_weighted", n_inputs)?;
-        let access = self.prepare_launch(
-            n_neurons,
-            [
-                membrane.usage(),
-                refractory.usage(),
-                spikes_out.usage(),
-                weights.usage_if(n_inputs != 0),
-                input_spikes.usage(),
-            ],
-        )?;
         let stream = self.ready_stream()?;
+        let access = super::LaunchAccess::prepare(stream, buffers.into_iter().flatten().collect())?;
         let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
 
         // SAFETY: the CUDA entry is `(float* membrane, const float* weights,
