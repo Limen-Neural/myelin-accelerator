@@ -105,10 +105,14 @@ impl GpuAccelerator {
             n_pre,
             dt_ms,
         };
-        if n_post > 0 && n_pre > 0 {
-            self.launch_stdp_weights(weights, &args)?;
-        }
-        self.launch_stdp_traces(args).and(access.record())
+        let weight_result = if n_post > 0 && n_pre > 0 {
+            self.launch_stdp_weights(weights, &args)
+        } else {
+            Ok(())
+        };
+        weight_result
+            .and_then(|()| self.launch_stdp_traces(args))
+            .and(access.record())
     }
 
     fn launch_stdp_weights(
