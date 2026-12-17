@@ -576,6 +576,49 @@ mod tests {
     use crate::{LifState, WeightedInput};
 
     #[test]
+    #[ignore] // requires a CUDA device
+    fn rejected_lif_wrappers_drain_previously_queued_work() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let acc = GpuAccelerator::require_gpu().unwrap();
+        let empty = GpuBuffer::alloc(0).unwrap();
+        let input = GpuBuffer::from_slice(&[1.0f32]).unwrap();
+        let mut membrane = GpuBuffer::<f32>::alloc(1).unwrap();
+        let mut refractory = GpuBuffer::alloc(1).unwrap();
+        let mut spikes_out = GpuBuffer::alloc(1).unwrap();
+        for weighted in [false, true] {
+            let (done, completion) = mpsc::channel();
+            acc.ready_stream()
+                .unwrap()
+                .add_callback(Box::new(move || {
+                    std::thread::sleep(Duration::from_millis(25));
+                    let _ = done.send(());
+                }))
+                .unwrap();
+            let state = LifState {
+                membrane: &mut membrane,
+                refractory: &mut refractory,
+                spikes_out: &mut spikes_out,
+            };
+            let result = if weighted {
+                acc.lif_step_weighted(
+                    state,
+                    WeightedInput {
+                        weights: &empty,
+                        input_spikes: &input,
+                    },
+                )
+            } else {
+                acc.lif_step(state, &empty)
+            };
+            assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+            completion
+                .try_recv()
+                .expect("queued callback must finish before return");
+        }
+    }
+
+    #[test]
     fn fallback_report_preserves_sanitized_initialization_detail() {
         let facts = CapabilityFacts {
             cuda_built: true,

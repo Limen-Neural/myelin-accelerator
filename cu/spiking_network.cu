@@ -258,7 +258,7 @@ void gif_step_weighted(
         v = fmaf(v, gif_leak, drive * gif_drive_scale);
         v = fmaf(-a, gif_adaptation_term, v) + input_current[tid];
 
-        float threshold = gif_threshold_base + a * gif_adaptation_scale;
+        float threshold = fmaf(a, gif_adaptation_scale, gif_threshold_base);
         if (v >= threshold) {
             spike = 1u;
             v = fmaf(-threshold, gif_reset_ratio, v);
@@ -323,7 +323,7 @@ void gif_step_weighted_f16(
         v = fmaf(v, gif_leak, drive * gif_drive_scale);
         v = fmaf(-a, gif_adaptation_term, v) + input_current[tid];
 
-        float threshold = gif_threshold_base + a * gif_adaptation_scale;
+        float threshold = fmaf(a, gif_adaptation_scale, gif_threshold_base);
         if (v >= threshold) {
             spike = 1u;
             v = fmaf(-threshold, gif_reset_ratio, v);

@@ -1,7 +1,7 @@
 // Copyright 2026 Raul Montoya Cardenas
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::GpuAccelerator;
+use super::{GpuAccelerator, LaunchShape};
 use crate::gif::TemporalDynamics;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::{BufferUse, GpuBuffer};
@@ -23,37 +23,21 @@ impl GpuAccelerator {
     /// `membrane.len()` is the neuron count. `input_current`, `refractory`,
     /// and `spikes_out` must each contain at least that many elements.
     /// Synchronizes before returning.
-    pub fn lif_step(
-        &self,
-        membrane: &mut GpuBuffer<f32>,
-        input_current: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
+    pub fn lif_step(&self, state: LifState<'_>, input_current: &GpuBuffer<f32>) -> GpuResult<()> {
         // Synchronize even when enqueueing fails, and preserve the enqueue error.
-        self.lif_step_async(membrane, input_current, refractory, spikes_out)
+        self.lif_step_async(state, input_current)
             .and(self.synchronize())
     }
 
     /// One LIF tick with caller-selected validated dynamics.
     pub fn lif_step_with_dynamics(
         &self,
-        membrane: &mut GpuBuffer<f32>,
+        state: LifState<'_>,
         input_current: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
         dynamics: TemporalDynamics,
     ) -> GpuResult<()> {
-        let launch_result = self.lif_step_with_dynamics_async(
-            membrane,
-            input_current,
-            refractory,
-            spikes_out,
-            dynamics,
-        );
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.lif_step_with_dynamics_async(state, input_current, dynamics)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::lif_step`]; synchronize before reading or reusing the buffers.
@@ -62,25 +46,23 @@ impl GpuAccelerator {
         state: LifState<'_>,
         input_current: &GpuBuffer<f32>,
     ) -> GpuResult<()> {
-        self.lif_step_with_dynamics_async(
-            membrane,
-            input_current,
-            refractory,
-            spikes_out,
-            TemporalDynamics::default(),
-        )
+        self.lif_step_with_dynamics_async(state, input_current, TemporalDynamics::default())
     }
 
     /// Enqueue [`Self::lif_step_with_dynamics`]; synchronize before reading or
     /// reusing the buffers.
     pub fn lif_step_with_dynamics_async(
         &self,
-        membrane: &mut GpuBuffer<f32>,
+        state: LifState<'_>,
         input_current: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
         dynamics: TemporalDynamics,
     ) -> GpuResult<()> {
+        self.require_ready()?;
+        let LifState {
+            membrane,
+            refractory,
+            spikes_out,
+        } = state;
         dynamics.validate().map_err(GpuError::invalid_input)?;
         let n_neurons = membrane.len();
         Self::expect_len("input_current", input_current.len(), n_neurons)?;
@@ -104,7 +86,8 @@ impl GpuAccelerator {
         let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
 
         // SAFETY: the CUDA entry is `(float* membrane, const float* I_ext,
-        // unsigned int* refract, unsigned int* spikes_out, int n_neurons)`.
+        // unsigned int* refract, unsigned int* spikes_out, int n_neurons,
+        // float decay, float threshold, float reset, unsigned int refractory_ticks)`.
         // Types and ordering match. All arrays contain at least `n_neurons`
         // elements, `n_neurons` fits i32, and the grid covers every neuron.
         // The kernel guards `tid >= n_neurons`. Buffers remain alive until
@@ -138,31 +121,19 @@ impl GpuAccelerator {
         input: WeightedInput<'_>,
     ) -> GpuResult<()> {
         // Like lif_step, always synchronize after the enqueue attempt.
-        self.lif_step_weighted_async(membrane, weights, input_spikes, refractory, spikes_out)
+        self.lif_step_weighted_async(state, input)
             .and(self.synchronize())
     }
 
     /// One weighted LIF tick with caller-selected validated dynamics.
     pub fn lif_step_weighted_with_dynamics(
         &self,
-        membrane: &mut GpuBuffer<f32>,
-        weights: &GpuBuffer<f32>,
-        input_spikes: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
         dynamics: TemporalDynamics,
     ) -> GpuResult<()> {
-        let launch_result = self.lif_step_weighted_with_dynamics_async(
-            membrane,
-            weights,
-            input_spikes,
-            refractory,
-            spikes_out,
-            dynamics,
-        );
-        let sync_result = self.synchronize();
-        launch_result?;
-        sync_result
+        self.lif_step_weighted_with_dynamics_async(state, input, dynamics)
+            .and(self.synchronize())
     }
 
     /// Enqueue [`Self::lif_step_weighted`]; synchronize before reading or
@@ -172,27 +143,27 @@ impl GpuAccelerator {
         state: LifState<'_>,
         input: WeightedInput<'_>,
     ) -> GpuResult<()> {
-        self.lif_step_weighted_with_dynamics_async(
-            membrane,
-            weights,
-            input_spikes,
-            refractory,
-            spikes_out,
-            TemporalDynamics::default(),
-        )
+        self.lif_step_weighted_with_dynamics_async(state, input, TemporalDynamics::default())
     }
 
     /// Enqueue [`Self::lif_step_weighted_with_dynamics`]; synchronize before
     /// reading or reusing the buffers.
     pub fn lif_step_weighted_with_dynamics_async(
         &self,
-        membrane: &mut GpuBuffer<f32>,
-        weights: &GpuBuffer<f32>,
-        input_spikes: &GpuBuffer<f32>,
-        refractory: &mut GpuBuffer<u32>,
-        spikes_out: &mut GpuBuffer<u32>,
+        state: LifState<'_>,
+        input: WeightedInput<'_>,
         dynamics: TemporalDynamics,
     ) -> GpuResult<()> {
+        self.require_ready()?;
+        let LifState {
+            membrane,
+            refractory,
+            spikes_out,
+        } = state;
+        let WeightedInput {
+            weights,
+            input_spikes,
+        } = input;
         dynamics.validate().map_err(GpuError::invalid_input)?;
         let n_neurons = membrane.len();
         let n_inputs = input_spikes.len();
@@ -222,8 +193,9 @@ impl GpuAccelerator {
 
         // SAFETY: the CUDA entry is `(float* membrane, const float* weights,
         // const float* input_spikes, unsigned int* refract,
-        // unsigned int* spikes_out, int n_neurons, int n_inputs)`. Types and
-        // ordering match. `weights` contains at least `n_neurons * n_inputs`
+        // unsigned int* spikes_out, int n_neurons, int n_inputs, float decay,
+        // float threshold, float reset, unsigned int refractory_ticks)`.
+        // Types and ordering match. `weights` contains at least `n_neurons * n_inputs`
         // elements and all state arrays contain at least `n_neurons` elements.
         // `shared_bytes` is exactly `n_inputs * size_of::<f32>()`, nonzero
         // whenever `n_inputs` is nonzero, within the device opt-in limit, and

@@ -213,7 +213,13 @@ are the historical fixed constants.
 Advanced callers can still use `accelerator.kernels()?.get_function("…")` and
 launch with `cust`, but the stable methods above are preferred for shared
 consumer behavior because they encode dimension checks, launch geometry, and
-dynamic shared-memory requirements in Rust.
+dynamic shared-memory requirements in Rust. Raw callers migrating to the
+configurable kernels must update their launch argument lists even though the
+symbols are unchanged: LIF kernels append decay, threshold, reset, and
+refractory ticks; GIF kernels append LIF reset and refractory ticks followed
+by GIF leak, drive scale, threshold base, adaptation scale, adaptation
+decay, reset ratio, and adaptation term. Use `TemporalDynamics::default()`
+for the historical values.
 
 The f16 C shim exports `myelin_launch_gif_step_weighted_f16_v2`. The versioned
 symbol prevents a linker from binding the extended dynamics arguments to a

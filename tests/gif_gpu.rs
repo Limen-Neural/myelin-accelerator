@@ -93,24 +93,9 @@ fn check_custom_dynamics(f16_weights: bool) {
         "GPU not ready for GIF custom-dynamics golden"
     );
 
-    let dynamics = TemporalDynamics {
-        lif_reset: 0.05,
-        lif_refractory_ticks: 1,
-        gif_leak: 0.5,
-        gif_drive_scale: 0.9,
-        gif_threshold_base: 0.4,
-        gif_adaptation_scale: 0.1,
-        gif_adaptation_decay: 0.8,
-        gif_reset_ratio: 0.2,
-        gif_adaptation_term: 0.03,
-        ..TemporalDynamics::default()
-    };
-    let n_neurons = 16usize;
-    let n_inputs = 8usize;
-    acc.ensure_temporal_state_with_dynamics(n_neurons, n_inputs, dynamics)
-        .expect("configured temporal state");
-    assert_eq!(acc.temporal_dynamics(), dynamics);
-
+    let n_neurons = 16;
+    let n_inputs = 8;
+    let dynamics = configure_custom_state(&mut acc, n_neurons, n_inputs);
     let weights: Vec<f32> = (0..n_neurons * n_inputs)
         .map(|i| if i % 9 == 0 { 0.75 } else { 0.0625 })
         .collect();

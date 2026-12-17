@@ -135,6 +135,7 @@ impl_stub_zero_prefix!(u32, 0);
 
 pub struct GpuAccelerator {
     capabilities: CapabilityReport,
+    temporal_dynamics: TemporalDynamics,
 }
 
 // Each CPU fallback has the same buffer contract as its CUDA entry points.
@@ -172,7 +173,10 @@ impl GpuAccelerator {
         apply_failure_to_facts(&mut facts, FallbackReason::CudaFeatureNotBuilt);
         let capabilities = evaluate_capabilities(&facts);
         match policy {
-            ExecutionPolicy::PreferGpu => Ok(Self { capabilities }),
+            ExecutionPolicy::PreferGpu => Ok(Self {
+                capabilities,
+                temporal_dynamics: TemporalDynamics::default(),
+            }),
             ExecutionPolicy::RequireGpu => {
                 let fb = capabilities.fallback.clone().unwrap_or_else(|| {
                     FallbackRecord::cpu(
@@ -324,74 +328,17 @@ impl GpuAccelerator {
         crate::LifState<'_>, crate::WeightedInput<'_>
     );
 
-    pub fn lif_step_with_dynamics(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-        dynamics: TemporalDynamics,
-    ) -> GpuResult<()> {
-        dynamics.validate().map_err(GpuError::invalid_input)?;
-        Err(self.unavailable_error())
-    }
-
-    pub fn lif_step_with_dynamics_async(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-        dynamics: TemporalDynamics,
-    ) -> GpuResult<()> {
-        dynamics.validate().map_err(GpuError::invalid_input)?;
-        Err(self.unavailable_error())
-    }
-
-    pub fn lif_step_weighted(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-    ) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(spike_rate, spike_rate_async;
+        &mut GpuBuffer<f32>, &GpuBuffer<f32>, f32
+    );
 
     unavailable_pair!(reset_membrane, reset_membrane_async;
         &mut GpuBuffer<f32>, f32
     );
 
-    pub fn lif_step_weighted_with_dynamics(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-        dynamics: TemporalDynamics,
-    ) -> GpuResult<()> {
-        dynamics.validate().map_err(GpuError::invalid_input)?;
-        Err(self.unavailable_error())
-    }
-
-    pub fn lif_step_weighted_with_dynamics_async(
-        &self,
-        _: &mut GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &GpuBuffer<f32>,
-        _: &mut GpuBuffer<u32>,
-        _: &mut GpuBuffer<u32>,
-        dynamics: TemporalDynamics,
-    ) -> GpuResult<()> {
-        dynamics.validate().map_err(GpuError::invalid_input)?;
-        Err(self.unavailable_error())
-    }
-
-    pub fn spike_rate(&self, _: &mut GpuBuffer<f32>, _: &GpuBuffer<f32>, _: f32) -> GpuResult<()> {
-        Err(self.unavailable_error())
-    }
+    unavailable_pair!(cosine_similarity_batched, cosine_similarity_batched_async;
+        crate::CosineBatch<'_>, &mut GpuBuffer<f32>
+    );
 
     unavailable_pair!(cosine_similarity_top_k, cosine_similarity_top_k_async;
         crate::CosineBatch<'_>, &mut GpuBuffer<f32>, crate::TopKSelection<'_>
@@ -453,13 +400,18 @@ impl GpuAccelerator {
         Err(GpuError::NoGpu)
     }
 
+    /// Return the configured dynamics for resident GIF ticks.
+    ///
+    /// Storing the configuration does not make GPU execution available.
     pub fn temporal_dynamics(&self) -> TemporalDynamics {
-        TemporalDynamics::default()
+        self.temporal_dynamics
     }
 
+    /// Validate and store the configuration, matching a CUDA-build fallback.
     pub fn set_temporal_dynamics(&mut self, dynamics: TemporalDynamics) -> GpuResult<()> {
         dynamics.validate().map_err(GpuError::invalid_input)?;
-        Err(GpuError::NoGpu)
+        self.temporal_dynamics = dynamics;
+        Ok(())
     }
 
     pub fn ensure_temporal_state_with_dynamics(
