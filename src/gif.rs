@@ -3,29 +3,111 @@
 
 //! GIF host reference matching `cu/spiking_network.cu`.
 //!
-//! These constants and CPU kernels are the numerical reference for GPU
-//! temporal-state parity tests.
+//! [`TemporalDynamics::default()`] uses the constants below as defaults for
+//! caller-configurable kernel parameters. The CPU kernels provide the numerical
+//! reference for GPU temporal-state parity tests.
 
-/// Membrane leak per GIF tick (`GIF_LEAK` in `spiking_network.cu`).
+/// Default membrane leak per GIF tick.
 pub const GIF_LEAK: f32 = 0.92;
-/// Synaptic-drive scale (`GIF_DRIVE_SCALE`).
+/// Default synaptic-drive scale.
 pub const GIF_DRIVE_SCALE: f32 = 0.75;
-/// Base firing threshold (`GIF_THRESHOLD_BASE`).
+/// Default base firing threshold.
 pub const GIF_THRESHOLD_BASE: f32 = 0.65;
-/// Adaptation contribution to threshold (`GIF_ADAPTATION_SCALE`).
+/// Default adaptation contribution to threshold.
 pub const GIF_ADAPTATION_SCALE: f32 = 0.22;
-/// Adaptation decay per tick (`GIF_ADAPTATION_DECAY`).
+/// Default adaptation decay per tick.
 pub const GIF_ADAPTATION_DECAY: f32 = 0.94;
-/// Soft-reset fraction of threshold (`GIF_RESET_RATIO`).
+/// Default soft-reset fraction of threshold.
 pub const GIF_RESET_RATIO: f32 = 0.35;
-/// Adaptation subtracted from membrane (`GIF_ADAPTATION_TERM`).
+/// Default adaptation subtracted from membrane.
 pub const GIF_ADAPTATION_TERM: f32 = 0.05;
-/// Reset potential after a spike or during refractory (`LIF_RESET`).
+/// Default reset potential after a spike or during refractory.
 pub const LIF_RESET: f32 = 0.0;
-/// Absolute refractory ticks (`LIF_REFRACT_TICK`).
+/// Default absolute refractory ticks.
 pub const LIF_REFRACT_TICK: u32 = 2;
 /// Threads per GIF block (matches the CUDA launch).
 pub const GIF_BLOCK_SIZE: u32 = 256;
+
+/// Validated neuron dynamics shared by LIF and GIF GPU kernels.
+///
+/// The defaults are the historical fixed constants. Leak/decay/reset-ratio
+/// fields must lie in `[0, 1]`; all floating-point fields must be zero or normal finite values.
+/// CUDA fast math flushes subnormal coefficients to zero. Thresholds,
+/// reset voltage, synaptic-drive scale, and adaptation couplings may otherwise
+/// be negative or positive so callers can model inhibitory or unconventional
+/// dynamics deliberately.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemporalDynamics {
+    pub lif_decay: f32,
+    pub lif_threshold: f32,
+    pub lif_reset: f32,
+    pub lif_refractory_ticks: u32,
+    pub gif_leak: f32,
+    pub gif_drive_scale: f32,
+    pub gif_threshold_base: f32,
+    pub gif_adaptation_scale: f32,
+    pub gif_adaptation_decay: f32,
+    pub gif_reset_ratio: f32,
+    pub gif_adaptation_term: f32,
+}
+
+impl Default for TemporalDynamics {
+    fn default() -> Self {
+        Self {
+            lif_decay: 0.85,
+            lif_threshold: 1.0,
+            lif_reset: LIF_RESET,
+            lif_refractory_ticks: LIF_REFRACT_TICK,
+            gif_leak: GIF_LEAK,
+            gif_drive_scale: GIF_DRIVE_SCALE,
+            gif_threshold_base: GIF_THRESHOLD_BASE,
+            gif_adaptation_scale: GIF_ADAPTATION_SCALE,
+            gif_adaptation_decay: GIF_ADAPTATION_DECAY,
+            gif_reset_ratio: GIF_RESET_RATIO,
+            gif_adaptation_term: GIF_ADAPTATION_TERM,
+        }
+    }
+}
+
+impl TemporalDynamics {
+    /// Validate values before they cross the Rust/CUDA boundary.
+    pub fn validate(self) -> Result<(), String> {
+        let finite = [
+            ("lif_decay", self.lif_decay),
+            ("lif_threshold", self.lif_threshold),
+            ("lif_reset", self.lif_reset),
+            ("gif_leak", self.gif_leak),
+            ("gif_drive_scale", self.gif_drive_scale),
+            ("gif_threshold_base", self.gif_threshold_base),
+            ("gif_adaptation_scale", self.gif_adaptation_scale),
+            ("gif_adaptation_decay", self.gif_adaptation_decay),
+            ("gif_reset_ratio", self.gif_reset_ratio),
+            ("gif_adaptation_term", self.gif_adaptation_term),
+        ];
+        if let Some((name, value)) = finite
+            .into_iter()
+            .find(|(_, v)| !v.is_finite() || v.is_subnormal())
+        {
+            return Err(format!(
+                "temporal dynamics field {name} must be finite and non-subnormal, got {value}"
+            ));
+        }
+        if let Some((name, value)) = [
+            ("lif_decay", self.lif_decay),
+            ("gif_leak", self.gif_leak),
+            ("gif_adaptation_decay", self.gif_adaptation_decay),
+            ("gif_reset_ratio", self.gif_reset_ratio),
+        ]
+        .into_iter()
+        .find(|(_, v)| !(0.0..=1.0).contains(v))
+        {
+            return Err(format!(
+                "temporal dynamics field {name} must be in [0, 1], got {value}"
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Grid.x for GIF launches. Rejects empty counts and counts that would wrap
 /// `u32` when divided into blocks.
@@ -63,6 +145,28 @@ pub struct GifStepInputs<'a> {
 /// `n_neurons` and `n_inputs` are derived from the buffer lengths. All buffers
 /// are length-checked; panics only on programmer error in tests.
 pub fn gif_step_weighted(neurons: &mut GifNeuronState<'_>, inputs: &GifStepInputs<'_>) {
+    gif_step_weighted_with_dynamics(neurons, inputs, &TemporalDynamics::default())
+        .expect("default temporal dynamics are valid");
+}
+
+// CUDA fast math flushes both operands and results at each f32 operation.
+fn flush_subnormal(value: f32) -> f32 {
+    if value.is_subnormal() {
+        0.0_f32.copysign(value)
+    } else {
+        value
+    }
+}
+
+/// Host GIF step with caller-selected dynamics, matching the CUDA contract.
+/// Uses fused multiply-add and flushes subnormal intermediates like the
+/// fast-math kernels, including during decay and soft reset.
+pub fn gif_step_weighted_with_dynamics(
+    neurons: &mut GifNeuronState<'_>,
+    inputs: &GifStepInputs<'_>,
+    dynamics: &TemporalDynamics,
+) -> Result<(), String> {
+    dynamics.validate()?;
     let n_neurons = neurons.membrane.len();
     let n_inputs = inputs.input_spikes.len();
     assert_eq!(neurons.adaptation.len(), n_neurons);
@@ -72,41 +176,85 @@ pub fn gif_step_weighted(neurons: &mut GifNeuronState<'_>, inputs: &GifStepInput
     assert_eq!(inputs.weights.len(), n_neurons.saturating_mul(n_inputs));
 
     for tid in 0..n_neurons {
-        let mut v = neurons.membrane[tid];
-        let mut a = neurons.adaptation[tid];
+        let mut v = flush_subnormal(neurons.membrane[tid]);
+        let mut a = flush_subnormal(
+            flush_subnormal(neurons.adaptation[tid]) * dynamics.gif_adaptation_decay,
+        );
         let mut spike = 0u32;
         let r = neurons.refractory[tid];
 
         if r > 0 {
-            v = LIF_RESET;
+            v = dynamics.lif_reset;
             neurons.refractory[tid] = r - 1;
-            neurons.adaptation[tid] = a * GIF_ADAPTATION_DECAY;
         } else {
-            a *= GIF_ADAPTATION_DECAY;
             let row = &inputs.weights[tid * n_inputs..tid * n_inputs + n_inputs];
             let mut drive = 0.0f32;
             for (weight, spike) in row.iter().zip(inputs.input_spikes.iter()) {
-                drive = weight.mul_add(*spike, drive);
+                drive = flush_subnormal(
+                    flush_subnormal(*weight).mul_add(flush_subnormal(*spike), drive),
+                );
             }
-            v = v * GIF_LEAK + drive * GIF_DRIVE_SCALE - a * GIF_ADAPTATION_TERM
-                + inputs.input_current[tid];
-            let threshold = GIF_THRESHOLD_BASE + a * GIF_ADAPTATION_SCALE;
+            let scaled = flush_subnormal(drive * dynamics.gif_drive_scale);
+            v = flush_subnormal(v.mul_add(dynamics.gif_leak, scaled));
+            v = flush_subnormal((-a).mul_add(dynamics.gif_adaptation_term, v));
+            v = flush_subnormal(v + flush_subnormal(inputs.input_current[tid]));
+            let threshold = flush_subnormal(
+                a.mul_add(dynamics.gif_adaptation_scale, dynamics.gif_threshold_base),
+            );
             if v >= threshold {
                 spike = 1;
-                v -= threshold * GIF_RESET_RATIO;
+                v = flush_subnormal((-threshold).mul_add(dynamics.gif_reset_ratio, v));
                 a += 1.0;
-                neurons.refractory[tid] = LIF_REFRACT_TICK;
+                neurons.refractory[tid] = dynamics.lif_refractory_ticks;
             }
-            neurons.adaptation[tid] = a;
         }
+        neurons.adaptation[tid] = a;
         neurons.membrane[tid] = v;
         neurons.spikes_out[tid] = spike;
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gif_flushes_subnormal_state_before_integration() {
+        let tiny = f32::from_bits(0x007f_ffff);
+        let mut state = GifNeuronState {
+            membrane: &mut [tiny],
+            adaptation: &mut [tiny],
+            refractory: &mut [0],
+            spikes_out: &mut [0],
+        };
+        gif_step_weighted(
+            &mut state,
+            &GifStepInputs {
+                weights: &[0.0],
+                input_spikes: &[0.0],
+                input_current: &[0.0],
+            },
+        );
+        assert_eq!(state.membrane, &[0.0]);
+        assert_eq!(state.adaptation, &[0.0]);
+    }
+
+    #[test]
+    fn subnormal_thresholds_are_rejected_before_cuda_can_flush_them() {
+        for threshold in [f32::from_bits(1), -f32::from_bits(1)] {
+            let dynamics = TemporalDynamics {
+                gif_threshold_base: threshold,
+                ..TemporalDynamics::default()
+            };
+            assert!(
+                dynamics
+                    .validate()
+                    .unwrap_err()
+                    .contains("gif_threshold_base")
+            );
+        }
+    }
 
     #[test]
     fn gif_step_fires_and_adapts() {
@@ -140,54 +288,128 @@ mod tests {
 
     #[test]
     fn gif_step_respects_refractory() {
-        let mut membrane = vec![9.0f32];
-        let mut adaptation = vec![2.0f32];
-        let weights = vec![1.0f32];
-        let input = vec![1.0f32];
-        let mut refract = vec![1u32];
-        let mut spikes = vec![99u32];
-        let mut neurons = GifNeuronState {
-            membrane: &mut membrane,
-            adaptation: &mut adaptation,
-            refractory: &mut refract,
-            spikes_out: &mut spikes,
+        let mut neuron = GifNeuronState {
+            membrane: &mut [9.0],
+            adaptation: &mut [2.0],
+            refractory: &mut [1],
+            spikes_out: &mut [99],
         };
-        let inputs = GifStepInputs {
-            weights: &weights,
-            input_spikes: &input,
-            input_current: &[0.0],
-        };
-        gif_step_weighted(&mut neurons, &inputs);
-        assert_eq!(spikes[0], 0);
-        assert_eq!(membrane[0], LIF_RESET);
-        assert_eq!(refract[0], 0);
-        assert!((adaptation[0] - 2.0 * GIF_ADAPTATION_DECAY).abs() < 1e-6);
+        gif_step_weighted(
+            &mut neuron,
+            &GifStepInputs {
+                weights: &[1.0],
+                input_spikes: &[1.0],
+                input_current: &[0.0],
+            },
+        );
+        assert_eq!(neuron.spikes_out[0], 0);
+        assert_eq!(neuron.membrane[0], LIF_RESET);
+        assert_eq!(neuron.refractory[0], 0);
+        assert!((neuron.adaptation[0] - 2.0 * GIF_ADAPTATION_DECAY).abs() < 1e-6);
     }
 
     #[test]
     fn gif_step_adds_input_current() {
-        let mut membrane = vec![0.0f32];
-        let mut adaptation = vec![0.0f32];
-        let weights = vec![0.0f32];
-        let input = vec![0.0f32];
-        let current = vec![0.5f32];
-        let mut refract = vec![0u32];
-        let mut spikes = vec![0u32];
-        let mut neurons = GifNeuronState {
-            membrane: &mut membrane,
-            adaptation: &mut adaptation,
-            refractory: &mut refract,
-            spikes_out: &mut spikes,
+        let mut membrane = [0.0; 2];
+        let mut spikes = [0; 2];
+        gif_step_weighted(
+            &mut GifNeuronState {
+                membrane: &mut membrane,
+                adaptation: &mut [0.0; 2],
+                refractory: &mut [0; 2],
+                spikes_out: &mut spikes,
+            },
+            &GifStepInputs {
+                weights: &[0.0; 2],
+                input_spikes: &[0.0],
+                input_current: &[0.5, -0.25],
+            },
+        );
+        assert_eq!(membrane, [0.5, -0.25]);
+        assert_eq!(spikes, [0, 0]);
+    }
+
+    #[test]
+    fn temporal_dynamics_validation_rejects_nonfinite_and_out_of_range() {
+        let valid = TemporalDynamics::default();
+        assert!(valid.validate().is_ok());
+        for (field, bad) in [
+            (
+                "lif_decay",
+                TemporalDynamics {
+                    lif_decay: f32::NAN,
+                    ..valid
+                },
+            ),
+            (
+                "lif_decay",
+                TemporalDynamics {
+                    lif_decay: -0.01,
+                    ..valid
+                },
+            ),
+            (
+                "lif_threshold",
+                TemporalDynamics {
+                    lif_threshold: f32::INFINITY,
+                    ..valid
+                },
+            ),
+            (
+                "gif_leak",
+                TemporalDynamics {
+                    gif_leak: 1.01,
+                    ..valid
+                },
+            ),
+        ] {
+            assert!(bad.validate().unwrap_err().contains(field));
+        }
+        let mut bad = valid;
+        bad.gif_adaptation_decay = 1.01;
+        assert!(bad.validate().unwrap_err().contains("gif_adaptation_decay"));
+        let mut bad = valid;
+        bad.gif_reset_ratio = -0.01;
+        assert!(bad.validate().unwrap_err().contains("gif_reset_ratio"));
+    }
+
+    #[test]
+    fn gif_custom_dynamics_change_result() {
+        let custom = TemporalDynamics {
+            gif_leak: 0.5,
+            gif_drive_scale: 0.5,
+            gif_threshold_base: 0.9,
+            ..TemporalDynamics::default()
         };
-        let inputs = GifStepInputs {
-            weights: &weights,
-            input_spikes: &input,
-            input_current: &current,
+        let run = |dynamics: &TemporalDynamics| {
+            let mut membrane = vec![0.8f32];
+            let mut adaptation = vec![0.0f32];
+            let weights = vec![1.0f32];
+            let input = vec![1.0f32];
+            let mut refract = vec![0u32];
+            let mut spikes = vec![0u32];
+            gif_step_weighted_with_dynamics(
+                &mut GifNeuronState {
+                    membrane: &mut membrane,
+                    adaptation: &mut adaptation,
+                    refractory: &mut refract,
+                    spikes_out: &mut spikes,
+                },
+                &GifStepInputs {
+                    weights: &weights,
+                    input_spikes: &input,
+                    input_current: &[0.0],
+                },
+                dynamics,
+            )
+            .unwrap();
+            (membrane[0], spikes[0])
         };
-        gif_step_weighted(&mut neurons, &inputs);
-        let expected = 0.0 * GIF_LEAK + 0.5;
-        assert!((membrane[0] - expected).abs() < 1e-6);
-        assert_eq!(spikes[0], 0);
+        assert_ne!(
+            run(&TemporalDynamics::default()),
+            run(&custom),
+            "caller-selected dynamics must affect the host reference"
+        );
     }
 
     #[test]

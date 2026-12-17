@@ -7,6 +7,7 @@ pub use crate::capability::{
 };
 use crate::capability::{apply_failure_to_facts, evaluate_capabilities};
 pub use crate::error::{GpuError, GpuResult};
+use crate::gif::TemporalDynamics;
 
 mod routing;
 
@@ -134,6 +135,7 @@ impl_stub_zero_prefix!(u32, 0);
 
 pub struct GpuAccelerator {
     capabilities: CapabilityReport,
+    temporal_dynamics: TemporalDynamics,
 }
 
 // Each CPU fallback has the same buffer contract as its CUDA entry points.
@@ -171,7 +173,10 @@ impl GpuAccelerator {
         apply_failure_to_facts(&mut facts, FallbackReason::CudaFeatureNotBuilt);
         let capabilities = evaluate_capabilities(&facts);
         match policy {
-            ExecutionPolicy::PreferGpu => Ok(Self { capabilities }),
+            ExecutionPolicy::PreferGpu => Ok(Self {
+                capabilities,
+                temporal_dynamics: TemporalDynamics::default(),
+            }),
             ExecutionPolicy::RequireGpu => {
                 let fb = capabilities.fallback.clone().unwrap_or_else(|| {
                     FallbackRecord::cpu(
@@ -351,12 +356,72 @@ impl GpuAccelerator {
         &GpuBuffer<i32>, &mut GpuBuffer<u8>, i32
     );
 
+    pub fn lif_step_with_dynamics(
+        &self,
+        state: crate::LifState<'_>,
+        input: &GpuBuffer<f32>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        self.lif_step_with_dynamics_async(state, input, dynamics)
+    }
+
+    pub fn lif_step_with_dynamics_async(
+        &self,
+        _: crate::LifState<'_>,
+        _: &GpuBuffer<f32>,
+        _: TemporalDynamics,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
+    pub fn lif_step_weighted_with_dynamics(
+        &self,
+        state: crate::LifState<'_>,
+        input: crate::WeightedInput<'_>,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        self.lif_step_weighted_with_dynamics_async(state, input, dynamics)
+    }
+
+    pub fn lif_step_weighted_with_dynamics_async(
+        &self,
+        _: crate::LifState<'_>,
+        _: crate::WeightedInput<'_>,
+        _: TemporalDynamics,
+    ) -> GpuResult<()> {
+        Err(self.unavailable_error())
+    }
+
     pub fn ensure_temporal_state(&mut self, _: usize, _: usize) -> GpuResult<()> {
         Err(GpuError::NoGpu)
     }
 
     pub fn gif_step_weighted_tick(&mut self, _: usize) -> GpuResult<()> {
         Err(GpuError::NoGpu)
+    }
+
+    /// Return the configured dynamics for resident GIF ticks.
+    ///
+    /// Storing the configuration does not make GPU execution available.
+    pub fn temporal_dynamics(&self) -> TemporalDynamics {
+        self.temporal_dynamics
+    }
+
+    /// Validate and store the configuration, matching a CUDA-build fallback.
+    pub fn set_temporal_dynamics(&mut self, dynamics: TemporalDynamics) -> GpuResult<()> {
+        dynamics.validate().map_err(GpuError::invalid_input)?;
+        self.temporal_dynamics = dynamics;
+        Ok(())
+    }
+
+    pub fn ensure_temporal_state_with_dynamics(
+        &mut self,
+        _: usize,
+        _: usize,
+        dynamics: TemporalDynamics,
+    ) -> GpuResult<()> {
+        dynamics.validate().map_err(GpuError::invalid_input)?;
+        Err(self.unavailable_error())
     }
 
     pub fn reset_temporal_state(&mut self) -> GpuResult<()> {

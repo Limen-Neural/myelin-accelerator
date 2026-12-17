@@ -447,6 +447,70 @@ fn check_solution_flags(
 }
 
 #[test]
+#[ignore] // requires GPU + driver >= 570
+fn custom_lif_sets_reset_and_refractory_count() {
+    use myelin_accelerator::gif::TemporalDynamics;
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let custom = TemporalDynamics {
+        lif_decay: 0.5,
+        lif_threshold: 0.45,
+        lif_reset: 0.1,
+        lif_refractory_ticks: 3,
+        ..TemporalDynamics::default()
+    };
+    let current = GpuBuffer::from_slice(&[0.3f32, 0.0]).unwrap();
+    let input_spikes = GpuBuffer::from_slice(&[1.0f32]).unwrap();
+    for weighted in [false, true] {
+        let mut membrane = GpuBuffer::from_slice(&[0.4f32, 0.4]).unwrap();
+        let mut refractory = GpuBuffer::<u32>::alloc(2).unwrap();
+        let mut spikes = GpuBuffer::<u32>::alloc(2).unwrap();
+        let state = LifState {
+            membrane: &mut membrane,
+            refractory: &mut refractory,
+            spikes_out: &mut spikes,
+        };
+        if weighted {
+            acc.lif_step_weighted_with_dynamics(
+                state,
+                WeightedInput {
+                    weights: &current,
+                    input_spikes: &input_spikes,
+                },
+                custom,
+            )
+            .unwrap();
+        } else {
+            acc.lif_step_with_dynamics(state, &current, custom).unwrap();
+        }
+        assert_eq!(membrane.to_vec().unwrap(), [0.1, 0.2]);
+        assert_eq!(refractory.to_vec().unwrap(), [3, 0]);
+        assert_eq!(spikes.to_vec().unwrap(), [1, 0]);
+    }
+}
+
+#[test]
+#[ignore] // requires GPU + driver >= 570
+fn default_sync_lif_wrappers_report_invalid_inputs_without_writes() {
+    let acc = GpuAccelerator::require_gpu().unwrap();
+    let input = GpuBuffer::from_slice(&[0.7f32]).unwrap();
+    let mut membrane = GpuBuffer::from_slice(&[0.3f32, 0.4]).unwrap();
+    let mut refractory = GpuBuffer::from_slice(&[1u32, 3]).unwrap();
+    let mut spikes = GpuBuffer::from_slice(&[0u32, 1]).unwrap();
+
+    assert!(matches!(
+        acc.lif_step(LifState { membrane: &mut membrane, refractory: &mut refractory, spikes_out: &mut spikes }, &input),
+        Err(GpuError::InvalidInput(message)) if message.starts_with("input_current too small:")
+    ));
+    assert!(matches!(
+        acc.lif_step_weighted(LifState { membrane: &mut membrane, refractory: &mut refractory, spikes_out: &mut spikes }, WeightedInput { weights: &input, input_spikes: &input }),
+        Err(GpuError::InvalidInput(message)) if message.starts_with("weights too small:")
+    ));
+    assert_eq!(membrane.to_vec().unwrap(), [0.3, 0.4]);
+    assert_eq!(refractory.to_vec().unwrap(), [1, 3]);
+    assert_eq!(spikes.to_vec().unwrap(), [0, 1]);
+}
+
+#[test]
 #[ignore] // requires GPU
 fn empty_assignment_survives_accelerator_recreation() {
     let mut assignment = GpuBuffer::<u8>::alloc(0).unwrap();

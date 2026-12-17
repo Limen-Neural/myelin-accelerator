@@ -6,6 +6,7 @@ use crate::capability::{
     FallbackRecord, KernelAvailability, apply_failure_to_facts, evaluate_capabilities,
     sanitize_diagnostic,
 };
+use crate::gif::TemporalDynamics;
 use crate::gpu::context::{CurrentContextGuard, GpuContext};
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::kernel::KernelModule;
@@ -38,6 +39,7 @@ pub struct GpuAccelerator {
     modules: Option<KernelModule>,
     stream: Option<Stream>,
     pub(crate) temporal_state: Option<TemporalState>,
+    pub(crate) temporal_dynamics: TemporalDynamics,
     aux_partial_scores: RefCell<Option<GpuBuffer<i32>>>,
     aux_partial_walkers: RefCell<Option<GpuBuffer<i32>>>,
     pub(super) routing_scratch: RefCell<Option<RoutingScratch>>,
@@ -203,6 +205,7 @@ impl GpuAccelerator {
             modules,
             stream: Some(stream),
             temporal_state: None,
+            temporal_dynamics: TemporalDynamics::default(),
             aux_partial_scores: RefCell::new(None),
             aux_partial_walkers: RefCell::new(None),
             routing_scratch: RefCell::new(None),
@@ -218,6 +221,7 @@ impl GpuAccelerator {
             modules: None,
             stream: None,
             temporal_state: None,
+            temporal_dynamics: TemporalDynamics::default(),
             aux_partial_scores: RefCell::new(None),
             aux_partial_walkers: RefCell::new(None),
             routing_scratch: RefCell::new(None),
@@ -570,6 +574,49 @@ fn capability_report_for_failure(
 mod tests {
     use super::*;
     use crate::{LifState, WeightedInput};
+
+    #[test]
+    #[ignore] // requires a CUDA device
+    fn rejected_lif_wrappers_drain_previously_queued_work() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let acc = GpuAccelerator::require_gpu().unwrap();
+        let empty = GpuBuffer::alloc(0).unwrap();
+        let input = GpuBuffer::from_slice(&[1.0f32]).unwrap();
+        let mut membrane = GpuBuffer::<f32>::alloc(1).unwrap();
+        let mut refractory = GpuBuffer::alloc(1).unwrap();
+        let mut spikes_out = GpuBuffer::alloc(1).unwrap();
+        for weighted in [false, true] {
+            let (done, completion) = mpsc::channel();
+            acc.ready_stream()
+                .unwrap()
+                .add_callback(Box::new(move || {
+                    std::thread::sleep(Duration::from_millis(25));
+                    let _ = done.send(());
+                }))
+                .unwrap();
+            let state = LifState {
+                membrane: &mut membrane,
+                refractory: &mut refractory,
+                spikes_out: &mut spikes_out,
+            };
+            let result = if weighted {
+                acc.lif_step_weighted(
+                    state,
+                    WeightedInput {
+                        weights: &empty,
+                        input_spikes: &input,
+                    },
+                )
+            } else {
+                acc.lif_step(state, &empty)
+            };
+            assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+            completion
+                .try_recv()
+                .expect("queued callback must finish before return");
+        }
+    }
 
     #[test]
     fn fallback_report_preserves_sanitized_initialization_detail() {

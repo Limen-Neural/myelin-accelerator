@@ -197,21 +197,42 @@ These are the **ergonomic** wrappers currently implemented:
 
 - Lifecycle: `new` (PreferGpu), `require_gpu` / `with_policy`, `is_ready` (context+stream), `kernels_ready`, `capabilities`, `selected_backend`, `fallback`, `kernels` (returns `ModuleLoadFailed` rather than `NoGpu` when a context exists but fatbin/PTX did not load), `synchronize`
 - SAT: `satsolver_init` / `_async`, `satsolver_step` / `_async`, `satsolver_check_solution` / `_async`, `satsolver_extract` / `_async`, `satsolver_aux_reduce_best` / `_async`
-- Spiking: `poisson_encode` / `_async`, `lif_step` / `_async`, `lif_step_weighted` / `_async`, `spike_rate` / `_async`, `reset_membrane` / `_async`
+- Spiking: `poisson_encode` / `_async`, `lif_step` / `_async`, `lif_step_weighted` / `_async`, `lif_step_with_dynamics` / `_async`, `lif_step_weighted_with_dynamics` / `_async`, `spike_rate` / `_async`, `reset_membrane` / `_async`
 - Cosine similarity: `cosine_similarity_batched` / `_async`, `cosine_similarity_top_k` / `_async`
 - Plasticity: `stdp_update` / `_async` (weight and trace kernels in stream order)
 - Ternary quant matmul: `ternary_gemv` / `_async`, `ternary_gemm` / `_async` (see [TERNARY.md](TERNARY.md))
 - Routing and selection: `routing_softmax`, `routing_top_k`, `routing_entropy_reduce`, `adjusted_argmax`, `adjusted_argmax_single_block`, `fused_routing_select`, each with `_async` (see [ROUTING.md](ROUTING.md))
 
-- GIF temporal (device kernels under `cuda`; stub fail-closed without it): `ensure_temporal_state(neuron_count, n_inputs)`, `gif_step_weighted_tick`, `reset_temporal_state`, `load_synapse_weights`, `load_synapse_weights_named`, `load_synapse_weights_f16_registered`, `synapse_signature`, `temporal_spikes_to_vec`, `temporal_membrane_to_vec`, `temporal_adaptation_to_vec`, `upload_temporal_input_spikes`, `upload_temporal_input_current`
+- GIF temporal (device kernels under `cuda`; stub fail-closed without it): `ensure_temporal_state(neuron_count, n_inputs)`, `ensure_temporal_state_with_dynamics`, `set_temporal_dynamics`, `temporal_dynamics`, `gif_step_weighted_tick`, `reset_temporal_state`, `load_synapse_weights`, `load_synapse_weights_named`, `load_synapse_weights_f16_registered`, `synapse_signature`, `temporal_spikes_to_vec`, `temporal_membrane_to_vec`, `temporal_adaptation_to_vec`, `upload_temporal_input_spikes`, `upload_temporal_input_current`
 
-Scalar CPU oracles for the Poisson, ternary, cosine, and fixed-dynamics LIF
-wrappers live in `src/oracle.rs`.
+Scalar CPU oracles for the Poisson, ternary, cosine, and default-dynamics LIF
+wrappers live in `src/oracle.rs`. `TemporalDynamics` carries validated,
+caller-selected LIF/GIF parameters across the Rust/CUDA boundary; its defaults
+are the historical fixed constants.
 
 Advanced callers can still use `accelerator.kernels()?.get_function("…")` and
 launch with `cust`, but the stable methods above are preferred for shared
 consumer behavior because they encode dimension checks, launch geometry, and
-dynamic shared-memory requirements in Rust.
+dynamic shared-memory requirements in Rust. Raw callers migrating to the
+configurable kernels must update their launch argument lists even though the
+symbols are unchanged: LIF kernels append decay, threshold, reset, and
+refractory ticks; GIF kernels append LIF reset and refractory ticks followed
+by GIF leak, drive scale, threshold base, adaptation scale, adaptation
+decay, reset ratio, and adaptation term. Use `TemporalDynamics::default()`
+for the historical values.
+
+The f16 C shim exports `myelin_launch_gif_step_weighted_f16_v2`. The versioned
+symbol prevents a linker from binding the extended dynamics arguments to a
+legacy launch stub. Recompile direct C callers with `cu/myelin_shim.cuh`.
+
+Link only one CUDA-enabled revision of `myelin-accelerator` into a binary.
+The legacy and v2 shim objects both include `spiking_network.cu` and export
+kernel launch stubs such as `poisson_encode`. Linking both objects can produce
+duplicate symbol errors even though the f16 entry points have distinct names.
+Check `cargo tree -d` for duplicate versions. Also compare the package
+sources in `Cargo.lock` or the package IDs in `cargo metadata --format-version 1`
+for distinct Git revisions with the same version number. Align the CUDA-enabled
+dependencies to one revision before linking.
 
 ### Device kernels currently registered (`KernelModule::load`)
 
@@ -240,8 +261,10 @@ and selects at most 32 keys per query, padding remaining slots with `-1`.
 bit-exactly against `oracle::lif_step_oracle` /
 `oracle::lif_step_weighted_oracle` every timestep. It runs on pinned
 Spikenaut-shaped (16×16) and Synfire/NIR-shaped (1×1) workloads.
-They now have stable `GpuAccelerator` wrappers, but their LIF dynamics are
-still fixed (decay 0.85, threshold 1.0, reset 0.0, 2 refractory ticks). The fixtures are workload-only, not model-parity claims. See
+They now have stable `GpuAccelerator` wrappers. Their default LIF dynamics
+remain decay 0.85, threshold 1.0, reset 0.0, and 2 refractory ticks, while
+callers can override them with validated `TemporalDynamics`. The fixtures are
+workload-only, not model-parity claims. See
 [SNN_COMPATIBILITY.md](SNN_COMPATIBILITY.md). Exact external-model
 interoperability is GH #43 / LIM-1461 (v0.3.0).
 
