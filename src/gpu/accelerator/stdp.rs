@@ -96,44 +96,7 @@ impl GpuAccelerator {
                 post_traces.usage_if(n_post > 0),
             ],
         )?;
-        let kernels = self.kernels()?;
-        let stream = self
-            .stream
-            .as_ref()
-            .ok_or_else(|| self.unavailable_error())?;
-
-        if n_post > 0 && n_pre > 0 {
-            let update_weights = kernels.get_function("stdp_update_weights")?;
-            let blocks = ((n_post as u64) * (n_pre as u64)).div_ceil(256);
-            if blocks > i32::MAX as u64 {
-                return Err(GpuError::invalid_input(
-                    "stdp_update: weight grid exceeds CUDA grid.x limit".to_string(),
-                ));
-            }
-            let grid = blocks as u32;
-            // SAFETY: every matrix/trace/spike buffer was length-checked; the
-            // kernel bounds-checks both global indices, and the stream and
-            // buffers remain alive until the caller synchronizes.
-            unsafe {
-                launch!(update_weights<<<grid, 256u32, 0u32, stream>>>(
-                    weights.as_device_ptr(),
-                    pre_spikes.as_device_ptr(),
-                    post_spikes.as_device_ptr(),
-                    pre_traces.as_device_ptr(),
-                    post_traces.as_device_ptr(),
-                    n_post,
-                    n_pre,
-                    dt_ms
-                ))
-                .map_err(|e| {
-                    GpuError::LaunchFailed(sanitize_diagnostic(&format!(
-                        "stdp_update_weights launch: {e:?}"
-                    )))
-                })?;
-            }
-        }
-
-        self.launch_stdp_traces(StdpTraceLaunch {
+        let args = StdpTraceLaunch {
             pre_spikes,
             post_spikes,
             pre_traces,
@@ -141,8 +104,52 @@ impl GpuAccelerator {
             n_post,
             n_pre,
             dt_ms,
-        })
-        .and(access.record())
+        };
+        if n_post > 0 && n_pre > 0 {
+            self.launch_stdp_weights(weights, &args)?;
+        }
+        self.launch_stdp_traces(args).and(access.record())
+    }
+
+    fn launch_stdp_weights(
+        &self,
+        weights: &GpuBuffer<f32>,
+        args: &StdpTraceLaunch<'_>,
+    ) -> GpuResult<()> {
+        let StdpTraceLaunch {
+            pre_spikes,
+            post_spikes,
+            pre_traces,
+            post_traces,
+            n_post,
+            n_pre,
+            dt_ms,
+        } = *args;
+        let update_weights = self.kernels()?.get_function("stdp_update_weights")?;
+        let stream = self.ready_stream()?;
+        let blocks = ((n_post as u64) * (n_pre as u64)).div_ceil(256);
+        if blocks > i32::MAX as u64 {
+            return Err(GpuError::invalid_input(
+                "stdp_update: weight grid exceeds CUDA grid.x limit".to_string(),
+            ));
+        }
+        let grid = blocks as u32;
+        // SAFETY: every matrix/trace/spike buffer was length-checked; the
+        // kernel bounds-checks both global indices, and the stream and
+        // buffers remain alive until the caller synchronizes.
+        unsafe {
+            launch!(update_weights<<<grid, 256u32, 0u32, stream>>>(
+                weights.as_device_ptr(),
+                pre_spikes.as_device_ptr(),
+                post_spikes.as_device_ptr(),
+                pre_traces.as_device_ptr(),
+                post_traces.as_device_ptr(),
+                n_post,
+                n_pre,
+                dt_ms
+            ))
+        }
+        .map_err(|e| Self::launch_error("stdp_update_weights", e))
     }
 
     fn launch_stdp_traces(&self, args: StdpTraceLaunch<'_>) -> GpuResult<()> {
