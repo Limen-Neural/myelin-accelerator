@@ -527,17 +527,15 @@ fn matrix_elements(label: &str, rows: usize, columns: usize) -> GpuResult<usize>
 fn lif_weighted_shared_bytes(n_inputs: usize) -> GpuResult<u32> {
     let bytes = n_inputs
         .checked_mul(std::mem::size_of::<f32>())
-        .ok_or_else(|| {
-            GpuError::invalid_input("lif_step_weighted: dynamic shared-memory size overflows usize")
-        })?;
+        .ok_or_else(|| GpuError::invalid_input("dynamic shared-memory size overflows usize"))?;
     let bytes = u32::try_from(bytes).map_err(|_| {
         GpuError::invalid_input(format!(
-            "lif_step_weighted: dynamic shared-memory size {bytes} exceeds u32 launch limit"
+            "dynamic shared-memory size {bytes} exceeds u32 launch limit"
         ))
     })?;
     if n_inputs > 0 && bytes == 0 {
         return Err(GpuError::invalid_input(
-            "lif_step_weighted: refusing zero dynamic shared-memory launch with n_inputs > 0",
+            "refusing zero dynamic shared-memory launch with n_inputs > 0",
         ));
     }
     Ok(bytes)

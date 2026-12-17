@@ -47,7 +47,9 @@ toward this interoperability result.
   `6965e12a6e46d29783e69f6b0fda3dda1058bd29`; Hugging Face revision
   `da93893d53dc2c28b58d0b48db7bd78a39ba8f8d`.
 - Independent reference implementation: the standard-library Python keep-LIF
-  stepper in `tools/hamming_lif.py` at the same commit. Its documented
+  stepper in `tools/hamming_lif.py` and `score_readout` in `tools/decision_core.py`
+  at `18cd1c2b08bcccbbbbf4d5c2a286f90d35dcfad8`. The stepper is byte-identical
+  to the one at the hidden-weight commit. Its documented
   `learn=false` recurrence is analog current `W @ stim`, optional inhibitory
   drive, `v = decay * v + input`, spike at `v >= threshold`, then zero reset.
 - Parameter artifacts are the signed Q8.8 `.mem` files, decoded exactly as
@@ -89,8 +91,8 @@ Run from the myelin repository root with a local Spikenaut-SNN clone.
 
 ```bash
 export_dir=$(mktemp -d)
-git -C /path/to/Spikenaut-SNN archive 6965e12a6e46d29783e69f6b0fda3dda1058bd29 \
-  tools/hamming_const.py tools/hamming_lif.py tools/q88_core.py | tar -x -C "$export_dir"
+git -C /path/to/Spikenaut-SNN archive 18cd1c2b08bcccbbbbf4d5c2a286f90d35dcfad8 \
+  tools/decision_core.py tools/hamming_const.py tools/hamming_lif.py tools/q88_core.py | tar -x -C "$export_dir"
 python3 tools/generate_spikenaut_trace.py "$export_dir"
 python3 scripts/snn_fixtures/verify_fixtures.py
 ```
@@ -116,22 +118,22 @@ execution; the ignored test output is the hardware evidence.
 |---|---|---|
 | Topology | 1 input -> 1x1 affine -> 1 LIF -> output | 16 analog inputs -> 16 LIF -> 16x3 linear readout projection |
 | Input | Binary `d0`, 10x zero-upsampled, affine identity, `dt/tau` current gain | Deterministic analog currents on axons 0-4; axons 5-15 zero; constant inhibitory drive embedded as channel 16 |
-| Timestep | `dt = 1e-4` s, 1000 ticks | 1 kHz discrete ticks, 96 replay ticks in the qualification test |
+| Timestep | `dt = 1e-4` s, 1000 ticks | 1 kHz discrete ticks, 96 health-eval ticks with `--k none` |
 | Neuron rule | Euler LIF equivalent: `v = 0.96*v + 0.04*I`; threshold 0.1; reset 0; no refractory | `v = decay_n*v + W_n @ stim`; per-neuron Q8.8 decay/threshold; reset 0; no refractory |
 | Public operation | `lif_step_with_dynamics` | `lif_step_weighted_per_neuron` for hidden layer and readout projection |
 | Spike rule | exact equality, all ticks | exact equality, all ticks |
 | State/output rule | membrane abs tolerance `1e-6` | membrane abs `2e-5`; per-tick readout abs `1e-5` |
-| Oracle | upstream `lif_norse.csv` at pinned NIR commit | pinned Python stepper trace with independent Q8.8 decoding |
+| Oracle | upstream `lif_norse.csv` at pinned NIR commit | pinned Python `keep_lif_step` and `score_readout` |
 
 ## Unsupported / non-claims
 
 - No SAAQ semantics or telemetry policy are part of myelin.
 - No Hugging Face downloader, broad importer, training loop, dataset
   orchestration, convolution support, or full NIR runtime is included.
-- Spikenaut K-WTA is train-time sidecar metadata and is not part of the
-  `learn=false` health-eval recurrence used here.
-- Spikenaut's upstream repository explicitly does not define a decision
-  contract for readout rows 0-2. The qualification compares numerical readout
-  projections only; it does not claim a classifier decision or accuracy.
+- This fixture disables K-WTA (`--k none`). Default frozen replay uses the
+  checkpoint's `k_wta=4` and would require a separate trace.
+- The three scores are comfort, temp, and power in that order. This test
+  stops at numerical scores. It does not qualify the diagnostic argmax
+  (lowest index wins ties) or bind the scores to the five supervisor actions.
 - Passing these two pinned fixtures does not imply support for all LIF/SNN
   models.

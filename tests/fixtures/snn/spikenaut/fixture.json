@@ -22,8 +22,11 @@
     "sha256": "8e33f577e46f180ba173064938b12c6ac9fae3e0df41d5198f299ec406d74e9f",
     "ticks": 96,
     "generator": "tools/generate_spikenaut_trace.py",
+    "reference_commit": "18cd1c2b08bcccbbbbf4d5c2a286f90d35dcfad8",
+    "k_wta": null,
     "stepper": "tools/hamming_lif.py:keep_lif_step",
-    "readout": "rmems/SynapticDistill.jl@a1fa491c70397b96967ba6cf8f08c2ce2fbb2fb7:scripts/spikenaut_train.jl"
+    "readout": "tools/decision_core.py:score_readout",
+    "training_reference": "rmems/SynapticDistill.jl@a1fa491c70397b96967ba6cf8f08c2ce2fbb2fb7:scripts/spikenaut_train.jl"
   },
   "interoperability_parameters": [
     {"file": "parameters.mem", "sha256": "2aff910820757f7015f7097dae0aa00f631fc49d2a5df912b35ba92e309f7a70", "word_count": 16},

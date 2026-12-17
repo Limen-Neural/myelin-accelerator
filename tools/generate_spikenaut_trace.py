@@ -8,8 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-PIN = "6965e12a6e46d29783e69f6b0fda3dda1058bd29"
+PIN = "18cd1c2b08bcccbbbbf4d5c2a286f90d35dcfad8"
 MODULES = {
+    "decision_core.py": "783761f1141cca2f59f8293f916119ee0bd5ffcf41181d860bcd3539acf81774",
     "hamming_lif.py": "87358dcf2b7d8af4ee2c6770416e26272e8850641dc2593e20c8361c291d4cc2",
     "hamming_const.py": "6ba0b4309577eb994420d685f789b84668c777fdf437505ccf5819b1cacb4206",
     "q88_core.py": "b0cfd65b1ee08e60674ce14c2991b58b827211b9a80f089e16c762edd7d8acc9",
@@ -19,6 +20,7 @@ FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/snn/spikenaut"
 
 def generate() -> None:
     """Write the 96 analog-input ticks and per-tick projections."""
+    from decision_core import score_readout
     from hamming_const import f32
     from hamming_lif import LifBank, keep_lif_step
     from q88_core import decode_q88
@@ -44,8 +46,8 @@ def generate() -> None:
                 stim = [f32(x * (0.5 if (tick + j) % 4 == 0 else 1))
                         for j, x in enumerate((0.8, 0.5, 0.3, 0.6, 0.45))] + [0.0] * 11
                 spikes = keep_lif_step(bank, stim, k=None)
-                readout_values = [sum(readout[3 * n + o] for n in range(16) if spikes[n]) for o in range(3)]
-                writer.writerow([tick, *map(int, spikes), *bank.v, *readout_values])
+                readout_values = score_readout(readout, spikes)
+                writer.writerow([tick, *map(int, spikes), *bank.v, *(format(x, ".17g") for x in readout_values)])
         trace.replace(FIXTURE / "trace.csv")
 
 
