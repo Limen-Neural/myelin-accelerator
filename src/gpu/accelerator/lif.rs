@@ -122,6 +122,12 @@ impl GpuAccelerator {
         let n_inputs_i32 = kernel_dimension("lif_step_weighted", "n_inputs", n_inputs)?;
         let weight_elements = matrix_elements("lif_step_weighted weights", n_neurons, n_inputs)?;
         Self::expect_len("weights", weights.len(), weight_elements)?;
+        if n_neurons == 0 {
+            return Ok(());
+        }
+
+        self.require_context_current()?;
+        let (func, shared_bytes) = self.weighted_lif_kernel("lif_step_weighted", n_inputs)?;
         let access = self.prepare_launch(
             n_neurons,
             [
@@ -132,11 +138,6 @@ impl GpuAccelerator {
                 input_spikes.usage(),
             ],
         )?;
-        if n_neurons == 0 {
-            return Ok(());
-        }
-
-        let (func, shared_bytes) = self.weighted_lif_kernel("lif_step_weighted", n_inputs)?;
         let stream = self.ready_stream()?;
         let grid = Self::ceil_div_u32(n_neurons as u32, LIF_BLOCK_SIZE);
 

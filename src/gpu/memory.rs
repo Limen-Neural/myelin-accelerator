@@ -416,11 +416,27 @@ macro_rules! impl_zero_prefix {
 impl_zero_prefix!(f32);
 impl_zero_prefix!(u32);
 
+fn ensure_not_capturing(stream: &Stream) -> GpuResult<()> {
+    use sys::CUstreamCaptureStatus::CU_STREAM_CAPTURE_STATUS_NONE;
+    let mut status = CU_STREAM_CAPTURE_STATUS_NONE;
+    // SAFETY: the stream is live and the driver fills the local status.
+    driver_result(
+        unsafe { sys::cuStreamIsCapturing(stream.as_inner(), &mut status) },
+        "stream capture status",
+    )?;
+    if status != CU_STREAM_CAPTURE_STATUS_NONE {
+        return Err(GpuError::invalid_input(
+            "zero_prefix_on: stream capture is unsupported",
+        ));
+    }
+    Ok(())
+}
+
 impl GpuBuffer<f32> {
     /// Enqueue a prefix zero-fill on `stream`, leaving any tail untouched.
     /// A nonempty fill requires the stream and allocation to belong to the
-    /// current context. A mismatch
-    /// returns an error before any write is submitted.
+    /// current context. Context mismatches and active graph capture are
+    /// rejected before submitting dependencies or writes.
     ///
     /// # Safety
     ///
@@ -461,6 +477,7 @@ impl GpuBuffer<f32> {
                 "zero_prefix_on: allocation and stream contexts differ",
             ));
         }
+        ensure_not_capturing(stream)?;
         let access = Access::prepare(&self.access, stream)?;
         let mut prefix = self.inner.index(0..count);
         // SAFETY: the caller guarantees that the buffer and stream remain live
