@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::GpuAccelerator;
-use crate::capability::sanitize_diagnostic;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
 use cust::launch;
@@ -34,6 +33,7 @@ impl GpuAccelerator {
         spikes: &mut GpuBuffer<u32>,
         seed: u32,
     ) -> GpuResult<()> {
+        self.require_ready()?;
         let n = stimuli.len();
         Self::expect_len("spikes", spikes.len(), n)?;
 
@@ -48,24 +48,12 @@ impl GpuAccelerator {
         })?;
 
         if n == 0 {
-            // Defined empty-input contract (GH #48): the spikes-length check
-            // above already ran, so an invalid buffer relationship still fails
-            // before this no-op return. Readiness is required so a
-            // CPU-fallback accelerator stays fail-closed (matching non-empty
-            // inputs and the sync wrapper, which must synchronize). No launch
-            // occurs and pooled tails are untouched.
-            if !self.is_ready() {
-                return Err(self.unavailable_error());
-            }
             return Ok(());
         }
 
-        let kernels = self.kernels()?;
-        let func = kernels.get_function("poisson_encode")?;
-        let stream = self
-            .stream
-            .as_ref()
-            .ok_or_else(|| self.unavailable_error())?;
+        let access = self.prepare_launch(n, [stimuli.usage(), spikes.usage()])?;
+        let func = self.kernels()?.get_function("poisson_encode")?;
+        let stream = self.ready_stream()?;
 
         let block = 256;
         let grid = Self::ceil_div_u32(n as u32, block);
@@ -75,7 +63,7 @@ impl GpuAccelerator {
         //   `(const float* stimuli, unsigned int* spikes, int n, unsigned int seed)`. Arguments match:
         //   `stimuli` is a read-only f32 device pointer, `spikes` is the u32 write target, `n_i32`
         //   is the element count, and `seed` is the u32 RNG seed.
-        // - Bounds: `spikes.len() == stimuli.len() == n` is enforced above via `expect_len`, and
+        // - Bounds: `spikes.len() >= stimuli.len() == n` is enforced above via `expect_len`, and
         //   `n` is checked to fit `i32` via `i32::try_from` (so `n_i32 >= 0` and the grid cast
         //   `n as u32` cannot wrap). The kernel guards `tid >= n`, so every `stimuli[tid]` read and
         //   `spikes[tid]` write is in bounds.
@@ -85,20 +73,14 @@ impl GpuAccelerator {
         //   both are caller-owned and outlive the borrow. The synchronous `poisson_encode` wrapper
         //   synchronizes before returning; the async form requires the caller to synchronize before
         //   freeing/reusing the buffers. Context/module/stream are `Some` for as long as `self`.
-        unsafe {
+        let launch = unsafe {
             launch!(func<<<grid, block, 0, stream>>>(
                 stimuli.as_device_ptr(),
                 spikes.as_device_ptr(),
                 n_i32,
                 seed,
             ))
-            .map_err(|e| {
-                GpuError::LaunchFailed(sanitize_diagnostic(&format!(
-                    "poisson_encode launch: {e:?}"
-                )))
-            })?;
-        }
-
-        Ok(())
+        };
+        access.finish(launch, |e| Self::launch_error("poisson_encode", e))
     }
 }

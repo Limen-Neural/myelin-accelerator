@@ -14,6 +14,8 @@ pub mod bitpacking;
 pub mod capability;
 mod error;
 pub mod gif;
+mod kernel_args;
+pub use kernel_args::{CosineBatch, LifState, TopKSelection, WeightedInput};
 pub mod launch_hook;
 pub mod oracle;
 pub mod routing;

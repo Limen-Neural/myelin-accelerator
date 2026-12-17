@@ -117,7 +117,7 @@ void satsolver_init(
     int walker = blockIdx.x * blockDim.x + threadIdx.x;
     if (walker >= n_walkers) return;
 
-    unsigned char* asgn = assignment + (long)walker * n_vars;
+    unsigned char* asgn = assignment + (long long)walker * n_vars;
     unsigned int rng    = lcg_next(seed ^ ((unsigned int)walker * 2654435761u));
 
     for (int v = 0; v < n_vars; ++v) {
@@ -127,7 +127,7 @@ void satsolver_init(
 
     int unsat = 0;
     for (int c = 0; c < n_clauses; ++c) {
-        if (!eval_clause(asgn, clauses + (long)c * clause_len, clause_len, n_vars))
+        if (!eval_clause(asgn, clauses + (long long)c * clause_len, clause_len, n_vars))
             ++unsat;
     }
     scores[walker] = unsat;
@@ -169,12 +169,12 @@ void satsolver_step(
     if (walker >= n_walkers) return;
 
     unsigned int rng    = lcg_next(seed ^ ((unsigned int)walker * 2246822519u));
-    unsigned char* asgn = assignment + (long)walker * n_vars;
+    unsigned char* asgn = assignment + (long long)walker * n_vars;
     unsigned int var_limit = n_vars > 0 ? (unsigned int)n_vars : 0u;
 
     unsigned int unsat_cnt = 0;
     for (int c = 0; c < n_clauses; ++c) {
-        if (!eval_clause(asgn, clauses + (long)c * clause_len, clause_len, n_vars))
+        if (!eval_clause(asgn, clauses + (long long)c * clause_len, clause_len, n_vars))
             ++unsat_cnt;
     }
 
@@ -190,7 +190,7 @@ void satsolver_step(
     unsigned int rank = rng % unsat_cnt;
     int chosen_c = -1;
     for (int c = 0; c < n_clauses; ++c) {
-        if (!eval_clause(asgn, clauses + (long)c * clause_len, clause_len, n_vars)) {
+        if (!eval_clause(asgn, clauses + (long long)c * clause_len, clause_len, n_vars)) {
             if (rank == 0) {
                 chosen_c = c;
                 break;
@@ -198,7 +198,9 @@ void satsolver_step(
             --rank;
         }
     }
-    const int* cptr = clauses + (long)chosen_c * clause_len;
+    // Never form a negative row address if the two scans disagree.
+    if (chosen_c < 0) return;
+    const int* cptr = clauses + (long long)chosen_c * clause_len;
 
     rng = lcg_next(rng);
     float r = lcg_float(rng);
@@ -221,7 +223,7 @@ void satsolver_step(
             }
         }
     } else {
-        int best_break = n_clauses + 1;
+        long long best_break = (long long)n_clauses + 1;
         for (int l = 0; l < clause_len; ++l) {
             unsigned int decoded_var = (unsigned int)cptr[l] >> 1;
             if (decoded_var >= var_limit) continue;
@@ -230,9 +232,9 @@ void satsolver_step(
             int brk = 0;
             asgn[var] ^= 1u;
             for (int c2 = 0; c2 < n_clauses; ++c2) {
-                if (!eval_clause(asgn, clauses + (long)c2 * clause_len, clause_len, n_vars)) {
+                if (!eval_clause(asgn, clauses + (long long)c2 * clause_len, clause_len, n_vars)) {
                     asgn[var] ^= 1u;
-                    int was_sat = eval_clause(asgn, clauses + (long)c2 * clause_len, clause_len, n_vars);
+                    int was_sat = eval_clause(asgn, clauses + (long long)c2 * clause_len, clause_len, n_vars);
                     asgn[var] ^= 1u;
                     brk += was_sat;
                 }
@@ -250,7 +252,7 @@ void satsolver_step(
 
     int unsat = 0;
     for (int c = 0; c < n_clauses; ++c) {
-        if (!eval_clause(asgn, clauses + (long)c * clause_len, clause_len, n_vars))
+        if (!eval_clause(asgn, clauses + (long long)c * clause_len, clause_len, n_vars))
             ++unsat;
     }
     scores[walker] = unsat;
@@ -291,11 +293,11 @@ void satsolver_aux_update(
     int my_walker = INT_MAX;
 
     if (walker < n_walkers) {
-        const unsigned char* asgn = assignment + (long)walker * n_vars;
-        unsigned char* flags = sat_flags + (long)walker * n_clauses;
+        const unsigned char* asgn = assignment + (long long)walker * n_vars;
+        unsigned char* flags = sat_flags + (long long)walker * n_clauses;
 
         for (int c = 0; c < n_clauses; ++c)
-            flags[c] = (unsigned char)eval_clause(asgn, clauses + (long)c * clause_len, clause_len, n_vars);
+            flags[c] = (unsigned char)eval_clause(asgn, clauses + (long long)c * clause_len, clause_len, n_vars);
 
         my_score = scores[walker];
         my_walker = walker;
@@ -376,7 +378,7 @@ void satsolver_extract(
 
     int bw = *best_walker;
     if (bw < 0 || bw >= n_walkers) bw = 0;
-    output[var] = assignment[(long)bw * n_vars + var];
+    output[var] = assignment[(long long)bw * n_vars + var];
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -398,7 +400,7 @@ void satsolver_best_reduce_pass1(
     int* __restrict__ partial_walkers,
     int n_walkers)
 {
-    long walker = (long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long walker = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     int my_score = (walker < n_walkers) ? scores[walker] : INT_MAX;
     int my_walker = (walker < n_walkers) ? (int)walker : INT_MAX;
 

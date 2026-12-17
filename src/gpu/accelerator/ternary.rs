@@ -3,7 +3,6 @@
 
 use super::GpuAccelerator;
 use crate::bitpacking::TERNARY_VALUES_PER_WORD;
-use crate::capability::sanitize_diagnostic;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::memory::GpuBuffer;
 use cust::launch;
@@ -89,6 +88,8 @@ impl GpuAccelerator {
 
         let kernels = self.kernels()?;
         let func = kernels.get_function("ternary_gemv")?;
+        let access =
+            self.prepare_launch(1, [packed_w.usage(), scales.usage(), x.usage(), y.usage()])?;
         let stream = self
             .stream
             .as_ref()
@@ -126,11 +127,7 @@ impl GpuAccelerator {
             ))
         };
         range_pop!();
-        launch_result.map_err(|e| {
-            GpuError::LaunchFailed(sanitize_diagnostic(&format!("ternary_gemv launch: {e:?}")))
-        })?;
-
-        Ok(())
+        access.finish(launch_result, |e| Self::launch_error("ternary_gemv", e))
     }
 
     /// Group-scaled ternary GEMM: `C = scale(W) @ B`.
@@ -212,6 +209,8 @@ impl GpuAccelerator {
 
         let kernels = self.kernels()?;
         let func = kernels.get_function("ternary_gemm")?;
+        let access =
+            self.prepare_launch(1, [packed_w.usage(), scales.usage(), b.usage(), c.usage()])?;
         let stream = self
             .stream
             .as_ref()
@@ -261,10 +260,6 @@ impl GpuAccelerator {
             ))
         };
         range_pop!();
-        launch_result.map_err(|e| {
-            GpuError::LaunchFailed(sanitize_diagnostic(&format!("ternary_gemm launch: {e:?}")))
-        })?;
-
-        Ok(())
+        access.finish(launch_result, |e| Self::launch_error("ternary_gemm", e))
     }
 }

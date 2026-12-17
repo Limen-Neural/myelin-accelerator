@@ -34,6 +34,74 @@ const BOUNDARY_LENS: &[usize] = &[0, 1, 2, 15, 16, 17, 255, 256, 257, 4096];
 
 #[test]
 #[ignore] // requires GPU + driver ≥ 570
+fn zero_prefix_on_leaves_graph_capture_valid() {
+    use cust::sys::{
+        self, CUresult::CUDA_SUCCESS, CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL,
+    };
+    let gpu = require_gpu();
+    let stream = Stream::new(StreamFlags::NON_BLOCKING, None).unwrap();
+    let mut buffer = GpuBuffer::from_slice(&[1.0f32]).unwrap();
+    gpu.reset_membrane(&mut buffer, 7.0).unwrap();
+    let mut graph = std::ptr::null_mut();
+    // SAFETY: this thread owns the live stream throughout capture. No
+    // concurrent buffer accesses occur and the graph is never replayed.
+    let result = unsafe {
+        assert_eq!(
+            sys::cuStreamBeginCapture_v2(stream.as_inner(), CU_STREAM_CAPTURE_MODE_THREAD_LOCAL),
+            CUDA_SUCCESS
+        );
+        let result = buffer.zero_prefix_on(1, &stream);
+        assert_eq!(
+            sys::cuStreamEndCapture(stream.as_inner(), &mut graph),
+            CUDA_SUCCESS
+        );
+        assert_eq!(sys::cuGraphDestroy(graph), CUDA_SUCCESS);
+        result
+    };
+    assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+    assert_eq!(buffer.to_vec().unwrap(), [7.0]);
+}
+
+#[test]
+#[ignore] // requires GPU
+fn zero_prefix_on_rejects_foreign_stream_without_attaching_event() {
+    use cust::context::legacy::{Context, ContextFlags, ContextStack};
+    let _gpu = require_gpu();
+    let mut buffer = GpuBuffer::from_slice(&[7.0f32]).unwrap();
+    let device = cust::device::Device::get_device(0).unwrap();
+    let other = Context::create_and_push(ContextFlags::SCHED_AUTO, device).unwrap();
+    let stream = Stream::new(StreamFlags::DEFAULT, None).unwrap();
+    // SAFETY: no concurrent accesses and both objects live through synchronization.
+    let result = unsafe { buffer.zero_prefix_on(1, &stream) };
+    stream.synchronize().unwrap();
+    drop(stream);
+    ContextStack::pop().unwrap();
+    drop(other);
+    assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+    assert_eq!(buffer.to_vec().unwrap(), [7.0]);
+}
+
+#[test]
+#[ignore] // requires GPU
+fn zero_prefix_on_rejects_noncurrent_stream_before_writing() {
+    use cust::context::legacy::{Context, ContextFlags, ContextStack};
+    let _gpu = require_gpu();
+    let stream = Stream::new(StreamFlags::DEFAULT, None).unwrap();
+    let mut buffer = GpuBuffer::from_slice(&[7.0f32]).unwrap();
+    let device = cust::device::Device::get_device(0).unwrap();
+    let other = Context::create_and_push(ContextFlags::SCHED_AUTO, device).unwrap();
+    // SAFETY: the stream and allocation share an owner, stay alive until
+    // synchronization, and there are no concurrent accesses.
+    let result = unsafe { buffer.zero_prefix_on(1, &stream) };
+    ContextStack::pop().unwrap();
+    drop(other);
+    stream.synchronize().unwrap();
+    assert!(matches!(result, Err(GpuError::InvalidInput(_))));
+    assert_eq!(buffer.to_vec().unwrap(), [7.0]);
+}
+
+#[test]
+#[ignore] // requires GPU + driver ≥ 570
 fn zero_prefix_on_uses_caller_stream_and_preserves_tail() {
     let _gpu = require_gpu();
     let stream = Stream::new(StreamFlags::DEFAULT, None).unwrap();

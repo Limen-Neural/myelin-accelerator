@@ -31,11 +31,24 @@ impl GpuAccelerator {
         let pass1 = self.routing_function("fused_routing_pass1")?;
         let pass2 = self.routing_function("fused_routing_pass2")?;
         let grid = Self::routing_grid(params.n_nodes);
-        let top_k_probabilities = outputs
-            .top_k_probabilities
-            .as_ref()
-            .map_or_else(cust::memory::DevicePointer::null, |b| b.as_device_ptr());
-        self.with_routing_scratch(grid.max(1) as usize, move |scratch, stream| {
+        let probabilities = outputs.top_k_probabilities.as_ref();
+        let top_k_probabilities =
+            probabilities.map_or_else(cust::memory::DevicePointer::null, |b| b.as_device_ptr());
+        let access = self.prepare_launch(
+            1,
+            [
+                scores.usage_if(grid != 0 && params.n_routes != 0),
+                state.usage_if(grid != 0),
+                adaptation.usage_if(grid != 0),
+                outputs.top_k_indices.usage_if(grid != 0),
+                outputs.entropy_sum.usage(),
+                outputs.entropy_max.usage(),
+                outputs.selected_index.usage(),
+                outputs.selected_score.usage(),
+                probabilities.and_then(|b| b.usage_if(grid != 0)),
+            ],
+        )?;
+        let result = self.with_routing_scratch(grid.max(1) as usize, |scratch, stream| {
             // SAFETY: pass 1 is `(const float*, const float*, const float*, int*,
             // float*, float*, float*, float*, unsigned*, int, int, int, int, float)`.
             // validate_fused_buffers checked every input and output length and that
@@ -77,6 +90,7 @@ impl GpuAccelerator {
                 ))
             }
             .map_err(|e| Self::launch_error("fused_routing_pass2", e))
-        })
+        });
+        result.and(access.record())
     }
 }

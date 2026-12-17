@@ -30,7 +30,16 @@ impl GpuAccelerator {
         let pass1 = self.routing_function("adjusted_argmax_pass1")?;
         let pass2 = self.routing_function("indexed_argmax_reduce_pass2")?;
         let grid = Self::routing_grid(n as usize);
-        self.with_routing_scratch(grid.max(1) as usize, move |scratch, stream| {
+        let access = self.prepare_launch(
+            1,
+            [
+                state.usage(),
+                adaptation.usage(),
+                selected_index.usage(),
+                selected_score.usage(),
+            ],
+        )?;
+        let result = self.with_routing_scratch(grid.max(1) as usize, |scratch, stream| {
             // SAFETY: pass 1 is `(const float*, const float*, float*, unsigned*,
             // int, float)`; state and adaptation hold n elements, the kernel guards
             // tid >= n, and scratch holds at least grid partials. Pass 2 is
@@ -58,7 +67,8 @@ impl GpuAccelerator {
                 ))
             }
             .map_err(|e| Self::launch_error("indexed_argmax_reduce_pass2", e))
-        })
+        });
+        result.and(access.record())
     }
 
     /// One-launch variant of [`Self::adjusted_argmax`] with the same results
@@ -87,10 +97,19 @@ impl GpuAccelerator {
         let inputs = SelectionInputs::new(state, adaptation, selected_index, selected_score);
         let n = crate::routing::validate_selection_buffers(&inputs, scale)?;
         let (func, stream) = self.routing_launch_parts("adjusted_argmax_single_block")?;
+        let access = self.prepare_launch(
+            1,
+            [
+                state.usage(),
+                adaptation.usage(),
+                selected_index.usage(),
+                selected_score.usage(),
+            ],
+        )?;
         // SAFETY: the entry is `(const float*, const float*, unsigned*, float*,
         // int, float)`. Threads stride below n, which both inputs hold, and only
         // thread 0 writes one scalar to each output, which were length-checked.
-        unsafe {
+        let result = unsafe {
             launch!(func<<<1u32, ROUTING_BLOCK_SIZE as u32, 0, stream>>>(
                 state.as_device_ptr(),
                 adaptation.as_device_ptr(),
@@ -100,6 +119,7 @@ impl GpuAccelerator {
                 scale,
             ))
         }
-        .map_err(|e| Self::launch_error("adjusted_argmax_single_block", e))
+        .map_err(|e| Self::launch_error("adjusted_argmax_single_block", e));
+        result.and(access.record())
     }
 }

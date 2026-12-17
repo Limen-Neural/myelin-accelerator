@@ -173,7 +173,7 @@ void lif_step_weighted(
         v = LIF_RESET;
         refract[tid] = ref - 1u;
     } else {
-        const float* w_row = weights + (long)tid * n_inputs;
+        const float* w_row = weights + (long long)tid * n_inputs;
         float I = 0.0f;
         for (int j = 0; j < n_inputs; ++j)
             I = fmaf(w_row[j], s_inputs[j], I);
@@ -247,7 +247,7 @@ void gif_step_weighted(
     } else {
         a *= GIF_ADAPTATION_DECAY;
 
-        const float* w_row = weights + (long)tid * n_inputs;
+        const float* w_row = weights + (long long)tid * n_inputs;
         float drive = 0.0f;
         for (int j = 0; j < n_inputs; ++j)
             drive = fmaf(w_row[j], s_inputs[j], drive);
@@ -302,7 +302,7 @@ void gif_step_weighted_f16(
     } else {
         a *= GIF_ADAPTATION_DECAY;
 
-        const half* w_row = weights + (long)tid * n_inputs;
+        const half* w_row = weights + (long long)tid * n_inputs;
         float drive = 0.0f;
         for (int j = 0; j < n_inputs; ++j)
             drive = fmaf(__half2float(w_row[j]), s_inputs[j], drive);
