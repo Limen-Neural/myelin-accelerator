@@ -469,7 +469,7 @@ impl GpuAccelerator {
         dynamics: TemporalDynamics,
     ) -> GpuResult<()> {
         dynamics.validate().map_err(GpuError::invalid_input)?;
-        Err(GpuError::NoGpu)
+        Err(self.unavailable_error())
     }
 
     pub fn reset_temporal_state(&mut self) -> GpuResult<()> {
