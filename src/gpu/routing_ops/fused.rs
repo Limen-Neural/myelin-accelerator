@@ -38,15 +38,18 @@ impl GpuAccelerator {
         let access = self.prepare_launch(
             1,
             [
-                scores.usage(),
-                state.usage(),
-                adaptation.usage(),
-                outputs.top_k_indices.usage(),
+                scores.usage_if(grid != 0 && params.n_routes != 0),
+                state.usage_if(grid != 0),
+                adaptation.usage_if(grid != 0),
+                outputs.top_k_indices.usage_if(grid != 0),
                 outputs.entropy_sum.usage(),
                 outputs.entropy_max.usage(),
                 outputs.selected_index.usage(),
                 outputs.selected_score.usage(),
-                outputs.top_k_probabilities.as_ref().and_then(|b| b.usage()),
+                outputs
+                    .top_k_probabilities
+                    .as_ref()
+                    .and_then(|b| b.usage_if(grid != 0)),
             ],
         )?;
         let result = self.with_routing_scratch(grid.max(1) as usize, |scratch, stream| {

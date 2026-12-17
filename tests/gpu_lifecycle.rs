@@ -63,6 +63,19 @@ fn public_reset_rejects_a_foreign_allocation_with_accelerator_current() {
         &foreign,
     )
     .unwrap();
+    // No routes: the kernel writes padding without reading the pooled
+    // foreign score row. The index output still belongs to this context.
+    let mut indices = GpuBuffer::from_slice(&[7i32]).unwrap();
+    gpu.routing_top_k(myelin_accelerator::routing::RoutingTopKRequest {
+        scores: &foreign,
+        top_k_indices: &mut indices,
+        n_nodes: 1,
+        n_routes: 0,
+        top_k: 1,
+        score_kind: myelin_accelerator::routing::RoutingScoreKind::Logits,
+    })
+    .unwrap();
+    assert_eq!(indices.to_vec().unwrap(), [-1]);
     let result = gpu.reset_membrane(&mut foreign, 0.0);
     CurrentContext::set_current(&other).unwrap();
     drop(foreign);

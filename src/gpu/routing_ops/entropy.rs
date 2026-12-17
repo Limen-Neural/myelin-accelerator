@@ -39,7 +39,7 @@ impl GpuAccelerator {
         let access = self.prepare_launch(
             1,
             [
-                probabilities.usage(),
+                probabilities.usage_if(n_routes != 0),
                 entropy_sum.usage(),
                 entropy_max.usage(),
             ],

@@ -28,7 +28,8 @@ impl GpuAccelerator {
             return Ok(());
         }
         let grid = Self::routing_grid(n_nodes);
-        let access = self.prepare_launch(1, [scores.usage(), top_k_indices.usage()])?;
+        let access =
+            self.prepare_launch(1, [scores.usage_if(n_routes != 0), top_k_indices.usage()])?;
         // SAFETY: the entry is `(const float*, int*, int, int, int, int)`.
         // Buffer lengths were checked above, top_k is at most
         // MAX_ROUTING_TOP_K, and the kernel guards tid >= n_nodes. The buffers
