@@ -767,6 +767,18 @@ fn lif_step_flushes_operands_and_results_to_signed_zero() {
     }
 }
 
+#[track_caller]
+fn assert_quiet_tick<const N: usize>(
+    spikes: Vec<u32>,
+    r: [u32; N],
+    v: [f32; N],
+    expected: [f32; N],
+) {
+    let actual = (spikes, r, v.map(f32::to_bits));
+    let expected = (vec![0; N], [0; N], expected.map(f32::to_bits));
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn lif_step_weighted_flushes_each_fma_in_input_order() {
     let tiny = f32::from_bits(1);
@@ -788,11 +800,7 @@ fn lif_step_weighted_flushes_each_fma_in_input_order() {
         &mut r,
         inputs.len(),
     );
-    assert_eq!((spikes, r), (vec![0; 5], [0; 5]));
-    assert_eq!(
-        v.map(f32::to_bits),
-        [0.0, 0.0, min, 1.5 * min, -0.0].map(f32::to_bits)
-    );
+    assert_quiet_tick(spikes, r, v, [0.0, 0.0, min, 1.5 * min, -0.0]);
 }
 
 #[test]
@@ -812,11 +820,7 @@ fn lif_step_weighted_rounds_at_full_precision_before_flushing() {
     let mut r = [0; 4];
     let spikes =
         lif_step_weighted_oracle(&mut v, weights.as_flattened(), &input, &mut r, input.len());
-    assert_eq!((spikes, r), (vec![0; 4], [0; 4]));
-    assert_eq!(
-        v.map(f32::to_bits),
-        [min, 0.0, -min, -0.0].map(f32::to_bits)
-    );
+    assert_quiet_tick(spikes, r, v, [min, 0.0, -min, -0.0]);
 }
 
 #[test]
