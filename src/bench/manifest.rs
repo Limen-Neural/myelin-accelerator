@@ -6,7 +6,7 @@
 use crate::bench::redact::{RedactionContext, redact_and_canonicalize};
 use crate::bench::stats::{SampleStats, sample_stats};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -343,7 +343,7 @@ fn cargo_artifact_hash(executable: &Path) -> Option<String> {
             let path = entry.path().join("out").join(executable.file_name()?);
             is_cargo_artifact_hash(&hash).then_some((hash, path))
         });
-    let mut matching_contents = Vec::new();
+    let mut matching_units = BTreeSet::new();
     for (hash, path) in siblings.chain(outputs) {
         if !path.is_file() {
             continue;
@@ -352,12 +352,13 @@ fn cargo_artifact_hash(executable: &Path) -> Option<String> {
             return Some(hash);
         }
         if files_have_same_contents(executable, &path) {
-            matching_contents.push(hash);
+            matching_units.insert(hash);
         }
     }
     // If file identity is unavailable (or Cargo copied rather than hard-linked
     // the top-level artifact), accept only an unambiguous content match.
-    (matching_contents.len() == 1).then(|| matching_contents.remove(0))
+    let candidate = matching_units.pop_first()?;
+    matching_units.is_empty().then_some(candidate)
 }
 
 fn is_cargo_artifact_hash(value: &str) -> bool {
@@ -953,6 +954,13 @@ mod tests {
             cargo_profile_fingerprint_for_executable(&top_level).as_deref(),
             Some("123456789")
         );
+        // Copies in both layouts still identify a single unit.
+        std::fs::copy(&top_level, &hashed).unwrap();
+        assert_eq!(
+            cargo_artifact_hash(&top_level).as_deref(),
+            Some("0123456789abcdef")
+        );
+
         let other = dir.join("debug/build/myelin-accelerator/fedcba9876543210/out");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::copy(&top_level, other.join("benchmark")).unwrap();
