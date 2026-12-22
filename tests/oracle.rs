@@ -788,8 +788,7 @@ fn lif_step_weighted_flushes_each_fma_in_input_order() {
         &mut r,
         inputs.len(),
     );
-    assert_eq!(spikes, [0; 5]);
-    assert_eq!(r, [0; 5]);
+    assert_eq!((spikes, r), (vec![0; 5], [0; 5]));
     assert_eq!(
         v.map(f32::to_bits),
         [0.0, 0.0, min, 1.5 * min, -0.0].map(f32::to_bits)
@@ -813,8 +812,7 @@ fn lif_step_weighted_rounds_at_full_precision_before_flushing() {
     let mut r = [0; 4];
     let spikes =
         lif_step_weighted_oracle(&mut v, weights.as_flattened(), &input, &mut r, input.len());
-    assert_eq!(spikes, [0; 4]);
-    assert_eq!(r, [0; 4]);
+    assert_eq!((spikes, r), (vec![0; 4], [0; 4]));
     assert_eq!(
         v.map(f32::to_bits),
         [min, 0.0, -min, -0.0].map(f32::to_bits)
@@ -827,11 +825,15 @@ fn lif_step_nonfinite_results_follow_the_threshold_rule() {
     let mut r = [0, 0, 0, 1];
     let currents = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
     let spikes = lif_step_oracle(&mut v, &currents, &mut r);
-    assert_eq!(spikes, [0, 1, 0, 0]);
-    assert_eq!(r, [0, 2, 0, 0]);
-    assert!(v[0].is_nan());
-    assert_eq!(&v[1..], &[0.0, f32::NEG_INFINITY, 0.0]);
+    assert_eq!((spikes, r), (vec![0, 1, 0, 0], [0, 2, 0, 0]));
+    assert!(
+        v[0].is_nan() && v[1..] == [0.0, f32::NEG_INFINITY, 0.0],
+        "{v:?}"
+    );
+}
 
+#[test]
+fn lif_step_weighted_flushed_weight_times_infinity_is_nan() {
     // Flushing a subnormal weight makes the product zero times infinity.
     let mut v = [0.0];
     let mut r = [0];

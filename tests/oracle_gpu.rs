@@ -59,18 +59,18 @@ fn check_lif_tick<const N: usize>(
     };
     assert_eq!(spikes.to_vec().unwrap(), expected_spikes);
     assert_eq!(refractory.to_vec().unwrap(), r);
-    let got = membrane.to_vec().unwrap();
-    assert_eq!(got.len(), v.len());
-    for (i, expected) in v.iter().enumerate() {
-        if expected.is_nan() {
-            assert!(
-                got[i].is_nan(),
-                "expected NaN at neuron {i}, got {}",
-                got[i]
-            );
-        } else {
-            assert_eq!(got[i].to_bits(), expected.to_bits(), "neuron {i}");
-        }
+    let got: [f32; N] = membrane.to_vec().unwrap().try_into().unwrap();
+    for (i, expected) in v.into_iter().enumerate() {
+        assert_membrane_value(i, got[i], expected);
+    }
+}
+
+#[track_caller]
+fn assert_membrane_value(i: usize, got: f32, expected: f32) {
+    if expected.is_nan() {
+        assert!(got.is_nan(), "expected NaN at neuron {i}, got {got}");
+    } else {
+        assert_eq!(got.to_bits(), expected.to_bits(), "neuron {i}");
     }
 }
 
