@@ -276,14 +276,16 @@ fn capture_cargo_profile_fingerprint() -> Option<String> {
 fn cargo_profile_fingerprint_for_executable(executable: &Path) -> Option<String> {
     let artifact_hash = cargo_artifact_hash(executable)?;
     let artifact_dir = executable.parent()?;
-    // Cargo can place test executables under a build script's `out/` directory
-    // when native link inputs are involved, so search upward for the profile's
-    // `.fingerprint` directory instead of assuming `deps/` or `examples/`.
+    // Search upward from deps/, examples/ or a build unit's out/ directory.
+    // Cargo 1.100 groups outputs and fingerprints by package and unit hash.
+    let package = env!("CARGO_PKG_NAME");
+    let unit = Path::new("build").join(package).join(&artifact_hash);
+    let legacy = format!("{package}-{artifact_hash}");
     for ancestor in artifact_dir.ancestors() {
-        let fingerprint_dir = ancestor
-            .join(".fingerprint")
-            .join(format!("{}-{artifact_hash}", env!("CARGO_PKG_NAME")));
-        if let Some(profile) = profile_from_fingerprint_dir(&fingerprint_dir) {
+        let current = ancestor.join(&unit).join("fingerprint");
+        if let Some(profile) = profile_from_fingerprint_dir(&current)
+            .or_else(|| profile_from_fingerprint_dir(&ancestor.join(".fingerprint").join(&legacy)))
+        {
             return profile;
         }
     }
@@ -963,6 +965,13 @@ mod tests {
         .expect("fingerprint JSON");
 
         let executable = out.join("myelin_accelerator-0123456789abcdef");
+        assert_eq!(
+            cargo_profile_fingerprint_for_executable(&executable).as_deref(),
+            Some("987654321")
+        );
+        // Cargo 1.100 stores the fingerprint beside the unit's out directory.
+        let unit = out.parent().unwrap();
+        std::fs::rename(&fingerprint, unit.join("fingerprint")).unwrap();
         assert_eq!(
             cargo_profile_fingerprint_for_executable(&executable).as_deref(),
             Some("987654321")
