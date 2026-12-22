@@ -6,7 +6,7 @@
 use crate::bench::redact::{RedactionContext, redact_and_canonicalize};
 use crate::bench::stats::{SampleStats, sample_stats};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -276,14 +276,16 @@ fn capture_cargo_profile_fingerprint() -> Option<String> {
 fn cargo_profile_fingerprint_for_executable(executable: &Path) -> Option<String> {
     let artifact_hash = cargo_artifact_hash(executable)?;
     let artifact_dir = executable.parent()?;
-    // Cargo can place test executables under a build script's `out/` directory
-    // when native link inputs are involved, so search upward for the profile's
-    // `.fingerprint` directory instead of assuming `deps/` or `examples/`.
+    // Search upward from deps/, examples/ or a build unit's out/ directory.
+    // Cargo 1.100 groups outputs and fingerprints by package and unit hash.
+    let package = env!("CARGO_PKG_NAME");
+    let unit = Path::new("build").join(package).join(&artifact_hash);
+    let legacy = format!("{package}-{artifact_hash}");
     for ancestor in artifact_dir.ancestors() {
-        let fingerprint_dir = ancestor
-            .join(".fingerprint")
-            .join(format!("{}-{artifact_hash}", env!("CARGO_PKG_NAME")));
-        if let Some(profile) = profile_from_fingerprint_dir(&fingerprint_dir) {
+        let current = ancestor.join(&unit).join("fingerprint");
+        if let Some(profile) = profile_from_fingerprint_dir(&current)
+            .or_else(|| profile_from_fingerprint_dir(&ancestor.join(".fingerprint").join(&legacy)))
+        {
             return profile;
         }
     }
@@ -322,34 +324,41 @@ fn cargo_artifact_hash(executable: &Path) -> Option<String> {
         return Some(hash.to_string());
     }
 
-    let artifact_dir = executable.parent()?;
-    let expected_prefix = format!("{stem}-");
-    let expected_extension = executable.extension();
-    let mut matching_contents = Vec::new();
-    for entry in std::fs::read_dir(artifact_dir).ok()?.flatten() {
+    let dir = executable.parent()?;
+    let prefix = format!("{stem}-");
+    let siblings = std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
         let path = entry.path();
-        if path.extension() != expected_extension || !path.is_file() {
-            continue;
-        }
-        let Some(candidate_stem) = path.file_stem().and_then(OsStr::to_str) else {
-            continue;
-        };
-        let Some(hash) = candidate_stem.strip_prefix(&expected_prefix) else {
-            continue;
-        };
-        if !is_cargo_artifact_hash(hash) {
+        let hash = path.file_stem()?.to_str()?.strip_prefix(&prefix)?;
+        (path.extension() == executable.extension() && is_cargo_artifact_hash(hash))
+            .then(|| (hash.to_owned(), path.clone()))
+    });
+    // Cargo 1.100 copies or links examples from build/<package>/<hash>/out.
+    let units = dir.parent()?.join("build").join(env!("CARGO_PKG_NAME"));
+    let outputs = std::fs::read_dir(units)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let hash = entry.file_name().into_string().ok()?;
+            let path = entry.path().join("out").join(executable.file_name()?);
+            is_cargo_artifact_hash(&hash).then_some((hash, path))
+        });
+    let mut matching_units = BTreeSet::new();
+    for (hash, path) in siblings.chain(outputs) {
+        if !path.is_file() {
             continue;
         }
         if files_have_same_identity(executable, &path) {
-            return Some(hash.to_string());
+            return Some(hash);
         }
         if files_have_same_contents(executable, &path) {
-            matching_contents.push(hash.to_string());
+            matching_units.insert(hash);
         }
     }
     // If file identity is unavailable (or Cargo copied rather than hard-linked
     // the top-level artifact), accept only an unambiguous content match.
-    (matching_contents.len() == 1).then(|| matching_contents.remove(0))
+    let candidate = matching_units.pop_first()?;
+    matching_units.is_empty().then_some(candidate)
 }
 
 fn is_cargo_artifact_hash(value: &str) -> bool {
@@ -936,6 +945,26 @@ mod tests {
             cargo_profile_fingerprint_for_executable(&top_level).as_deref(),
             Some("123456789")
         );
+        std::fs::remove_file(&hashed).unwrap();
+        let unit = dir.join("debug/build/myelin-accelerator/0123456789abcdef");
+        std::fs::create_dir_all(unit.join("out")).unwrap();
+        std::fs::rename(fingerprint, unit.join("fingerprint")).unwrap();
+        std::fs::copy(&top_level, unit.join("out/benchmark")).unwrap();
+        assert_eq!(
+            cargo_profile_fingerprint_for_executable(&top_level).as_deref(),
+            Some("123456789")
+        );
+        // Copies in both layouts still identify a single unit.
+        std::fs::copy(&top_level, &hashed).unwrap();
+        assert_eq!(
+            cargo_artifact_hash(&top_level).as_deref(),
+            Some("0123456789abcdef")
+        );
+
+        let other = dir.join("debug/build/myelin-accelerator/fedcba9876543210/out");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::copy(&top_level, other.join("benchmark")).unwrap();
+        assert_eq!(cargo_profile_fingerprint_for_executable(&top_level), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -963,6 +992,13 @@ mod tests {
         .expect("fingerprint JSON");
 
         let executable = out.join("myelin_accelerator-0123456789abcdef");
+        assert_eq!(
+            cargo_profile_fingerprint_for_executable(&executable).as_deref(),
+            Some("987654321")
+        );
+        // Cargo 1.100 stores the fingerprint beside the unit's out directory.
+        let unit = out.parent().unwrap();
+        std::fs::rename(&fingerprint, unit.join("fingerprint")).unwrap();
         assert_eq!(
             cargo_profile_fingerprint_for_executable(&executable).as_deref(),
             Some("987654321")

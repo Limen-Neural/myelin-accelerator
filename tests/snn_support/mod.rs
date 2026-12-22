@@ -523,15 +523,12 @@ pub fn check_step(
     }
 }
 
-/// The device is built with `--use_fast_math` (flush-to-zero). The bit-exact
-/// membrane policy is only sound while no subnormal enters or leaves the LIF
-/// FMA, so every fixture trace asserts this on the oracle side.
+/// Guard the original fixtures' subnormal-free current and membrane traces.
 pub fn assert_no_subnormals(ctx: &TraceContext<'_>, t: usize, values: &[f32], what: &str) {
     for (i, v) in values.iter().enumerate() {
         assert!(
             !v.is_subnormal(),
-            "{what} is subnormal at timestep={t} index={i}: {v:e} — bit-exact policy \
-             invalid under device flush-to-zero ({})",
+            "{what} is subnormal at timestep={t} index={i}: {v:e} ({})",
             ctx.describe()
         );
     }

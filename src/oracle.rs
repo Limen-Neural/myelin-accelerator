@@ -5,7 +5,8 @@
 //!
 //! These implementations favour numerical transparency over speed. They do
 //! **not** reuse device algorithms (warps, shared-memory tiles, two-pass
-//! reductions, or FMA accumulation order). Differential tests compare
+//! reductions). The LIF oracles match the device's FMA order and
+//! sign-preserving flush-to-zero (FTZ) semantics. Differential tests compare
 //! device output against these oracles; mismatches report the first index
 //! plus the input seed and shape so a failing case can be replayed.
 //!
@@ -22,8 +23,8 @@
 //! | `satsolver_aux_reduce_best` | [`satsolver_aux_reduce_best_oracle`] | exact flags / `i32` |
 //! | `ternary_gemv` | [`ternary_gemv_oracle`] | abs `1e-4`, rel `1e-5` |
 //! | `ternary_gemm` | [`ternary_gemm_oracle`] | abs `1e-4`, rel `1e-5` |
-//! | `lif_step` | [`lif_step_oracle`] | exact membrane bits / `u32` state |
-//! | `lif_step_weighted` | [`lif_step_weighted_oracle`] | exact membrane bits / `u32` state |
+//! | `lif_step` | [`lif_step_oracle`] | exact non-NaN membrane bits / `u32` state |
+//! | `lif_step_weighted` | [`lif_step_weighted_oracle`] | exact non-NaN membrane bits / `u32` state |
 //!
 //! `cosine_similarity_batched`, `lif_step`, and `lif_step_weighted` have
 //! public `GpuAccelerator` wrappers. Their raw-symbol GPU differential tests
@@ -32,6 +33,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
+use crate::gif::flush_subnormal;
 use std::fmt::Debug;
 
 /// Device `SHIP_EPS` from `cu/common.cuh` (additive cosine denominator regularizer).
@@ -372,14 +374,6 @@ pub fn ternary_gemm_oracle(
 //
 // Consequently a neuron that spikes at tick `t` is held at reset for ticks
 // `t+1` and `t+2` and integrates again from reset at `t+3`.
-//
-// Subnormals: these oracles use IEEE `f32::mul_add` and keep subnormal
-// values. The shipped PTX is built with `--use_fast_math` and the LIF FMAs
-// are `fma.rn.ftz.f32`, which flush subnormal inputs and results to zero.
-// Oracle and device therefore agree bit-for-bit only while no subnormal
-// membrane, current, weight, or input occurs. The fixture differential tests
-// assert that precondition. Mirroring the flush is deliberately left out: it
-// is a build-flag property, not part of the LIF contract.
 
 /// v0.2.0 membrane decay multiplier per tick (fixed; not configurable).
 pub const LIF_DECAY: f32 = 0.85;
@@ -390,6 +384,26 @@ pub const LIF_RESET: f32 = 0.0;
 /// v0.2.0 absolute refractory period, in ticks, set on each spike.
 pub const LIF_REFRACT_TICKS: u32 = 2;
 
+// Mirror fma.rn.ftz.f32 without rounding or flushing the product separately.
+fn lif_fma(a: f32, b: f32, c: f32) -> f32 {
+    let a = flush_subnormal(a);
+    let b = flush_subnormal(b);
+    let c = flush_subnormal(c);
+    let sum = a.mul_add(b, c);
+    if sum.abs() == f32::MIN_POSITIVE {
+        // Gradual underflow can round up to MIN_POSITIVE where sm_120
+        // still flushes. Double the exact expression to see the device's
+        // full 24-bit rounding just below that boundary. Scale the smaller
+        // factor so even a zero times MAX product cannot overflow.
+        let (small, large) = if a.abs() < b.abs() { (a, b) } else { (b, a) };
+        let scaled = (2.0 * small).mul_add(large, 2.0 * c);
+        if scaled.abs() < 2.0 * f32::MIN_POSITIVE {
+            return 0.0_f32.copysign(sum);
+        }
+    }
+    flush_subnormal(sum)
+}
+
 /// One neuron, one tick of the fixed v0.2.0 LIF rule. Returns the spike flag.
 fn lif_update(v: &mut f32, refract: &mut u32, current: f32) -> u32 {
     if *refract > 0 {
@@ -397,7 +411,7 @@ fn lif_update(v: &mut f32, refract: &mut u32, current: f32) -> u32 {
         *refract -= 1;
         return 0;
     }
-    let next = LIF_DECAY.mul_add(*v, current);
+    let next = lif_fma(LIF_DECAY, *v, current);
     if next >= LIF_THRESHOLD {
         *v = LIF_RESET;
         *refract = LIF_REFRACT_TICKS;
@@ -414,9 +428,16 @@ fn lif_update(v: &mut f32, refract: &mut u32, current: f32) -> u32 {
 /// flags (`0` / `1`). All three slices must have the same length
 /// (`n_neurons`); mismatches panic with the offending dimensions.
 ///
-/// IEEE semantics: subnormals are kept, whereas the `--use_fast_math` device
-/// build flushes them to zero, so bit-exact agreement assumes subnormal-free
-/// state and inputs.
+/// Matches the default CUDA LIF contract, including signed zeros. Each FMA
+/// replaces subnormal operands with zero of the same sign, rounds the fused
+/// sum to 24 significant bits (nearest, ties to even), then flushes results
+/// below the normal magnitude range to signed zero. Near [`f32::MIN_POSITIVE`]
+/// this can flush a result that ordinary [`f32::mul_add`] rounds up to normal.
+/// Refractory neurons skip integration.
+///
+/// A result of positive infinity spikes and resets. Negative infinity and
+/// NaN remain in the membrane without spiking. NaN payloads are unspecified
+/// and excluded from bit-exact comparisons.
 #[must_use]
 pub fn lif_step_oracle(membrane: &mut [f32], i_ext: &[f32], refract: &mut [u32]) -> Vec<u32> {
     let n = membrane.len();
@@ -451,9 +472,9 @@ pub fn lif_step_oracle(membrane: &mut [f32], i_ext: &[f32], refract: &mut [u32])
 /// Panics with the offending dimensions if `weights`, `input_spikes`, or
 /// `refract` do not match `n_neurons` / `n_inputs` exactly.
 ///
-/// Like [`lif_step_oracle`], subnormals are kept (no device flush-to-zero),
-/// so bit-exact agreement requires subnormal-free weights, inputs,
-/// accumulators, and membrane.
+/// Each dot-product FMA applies the signed flush-to-zero rule of
+/// [`lif_step_oracle`] to its weight, input, accumulator and rounded result.
+/// The membrane update follows the same rule and non-finite behavior.
 #[must_use]
 pub fn lif_step_weighted_oracle(
     membrane: &mut [f32],
@@ -493,7 +514,7 @@ pub fn lif_step_weighted_oracle(
             let row = &weights[i * n_inputs..(i + 1) * n_inputs];
             let mut acc = 0.0f32;
             for j in 0..n_inputs {
-                acc = row[j].mul_add(input_spikes[j], acc);
+                acc = lif_fma(row[j], input_spikes[j], acc);
             }
             acc
         };
