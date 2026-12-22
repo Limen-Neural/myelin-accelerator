@@ -324,29 +324,35 @@ fn cargo_artifact_hash(executable: &Path) -> Option<String> {
         return Some(hash.to_string());
     }
 
-    let artifact_dir = executable.parent()?;
-    let expected_prefix = format!("{stem}-");
-    let expected_extension = executable.extension();
-    let mut matching_contents = Vec::new();
-    for entry in std::fs::read_dir(artifact_dir).ok()?.flatten() {
+    let dir = executable.parent()?;
+    let prefix = format!("{stem}-");
+    let siblings = std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
         let path = entry.path();
-        if path.extension() != expected_extension || !path.is_file() {
-            continue;
-        }
-        let Some(candidate_stem) = path.file_stem().and_then(OsStr::to_str) else {
-            continue;
-        };
-        let Some(hash) = candidate_stem.strip_prefix(&expected_prefix) else {
-            continue;
-        };
-        if !is_cargo_artifact_hash(hash) {
+        let hash = path.file_stem()?.to_str()?.strip_prefix(&prefix)?;
+        (path.extension() == executable.extension() && is_cargo_artifact_hash(hash))
+            .then(|| (hash.to_owned(), path.clone()))
+    });
+    // Cargo 1.100 copies or links examples from build/<package>/<hash>/out.
+    let units = dir.parent()?.join("build").join(env!("CARGO_PKG_NAME"));
+    let outputs = std::fs::read_dir(units)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let hash = entry.file_name().into_string().ok()?;
+            let path = entry.path().join("out").join(executable.file_name()?);
+            is_cargo_artifact_hash(&hash).then_some((hash, path))
+        });
+    let mut matching_contents = Vec::new();
+    for (hash, path) in siblings.chain(outputs) {
+        if !path.is_file() {
             continue;
         }
         if files_have_same_identity(executable, &path) {
-            return Some(hash.to_string());
+            return Some(hash);
         }
         if files_have_same_contents(executable, &path) {
-            matching_contents.push(hash.to_string());
+            matching_contents.push(hash);
         }
     }
     // If file identity is unavailable (or Cargo copied rather than hard-linked
@@ -938,6 +944,19 @@ mod tests {
             cargo_profile_fingerprint_for_executable(&top_level).as_deref(),
             Some("123456789")
         );
+        std::fs::remove_file(&hashed).unwrap();
+        let unit = dir.join("debug/build/myelin-accelerator/0123456789abcdef");
+        std::fs::create_dir_all(unit.join("out")).unwrap();
+        std::fs::rename(fingerprint, unit.join("fingerprint")).unwrap();
+        std::fs::copy(&top_level, unit.join("out/benchmark")).unwrap();
+        assert_eq!(
+            cargo_profile_fingerprint_for_executable(&top_level).as_deref(),
+            Some("123456789")
+        );
+        let other = dir.join("debug/build/myelin-accelerator/fedcba9876543210/out");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::copy(&top_level, other.join("benchmark")).unwrap();
+        assert_eq!(cargo_profile_fingerprint_for_executable(&top_level), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
