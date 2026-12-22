@@ -732,6 +732,116 @@ fn lif_step_oracle_exact_threshold_spikes_and_just_below_does_not() {
 }
 
 #[test]
+fn lif_step_flushes_operands_and_results_to_signed_zero() {
+    let tiny = f32::from_bits(1);
+    let min = f32::MIN_POSITIVE;
+    let largest = min.next_down();
+    for (initial, current, expected) in [
+        (tiny, 0.0, 0.0),
+        (-tiny, -0.0, -0.0),
+        (0.0, tiny, 0.0),
+        (-0.0, -tiny, -0.0),
+        (-0.0, -0.0, -0.0),
+        (-0.0, 0.0, 0.0),
+        (min, 0.0, 0.0),
+        (-min, 0.0, -0.0),
+        // Decay rounds up to MIN_POSITIVE with gradual underflow, but
+        // stays below the normal range at full significand precision.
+        (f32::from_bits(0x0096_9696), 0.0, 0.0),
+        (-f32::from_bits(0x0096_9696), 0.0, -0.0),
+        // An unflushed operand would contribute to a normal sum.
+        (largest, min, min),
+        (min, largest, 0.0),
+        // The product alone is subnormal, but the fused result is normal.
+        (min, min, 1.85 * min),
+    ] {
+        let mut v = [initial];
+        let mut r = [0];
+        let spikes = lif_step_oracle(&mut v, &[current], &mut r);
+        assert_eq!((spikes, r), (vec![0], [0]));
+        assert_eq!(
+            v[0].to_bits(),
+            expected.to_bits(),
+            "membrane={initial:e}, current={current:e}"
+        );
+    }
+}
+
+#[test]
+fn lif_step_weighted_flushes_each_fma_in_input_order() {
+    let tiny = f32::from_bits(1);
+    let min = f32::MIN_POSITIVE;
+    let inputs = [f32::MAX, -tiny, 0.5, 1.0, 0.5];
+    let weights = [
+        [tiny, 0.0, 0.0, 0.0, 0.0],     // subnormal weight
+        [0.0, f32::MAX, 0.0, 0.0, 0.0], // subnormal input
+        [0.0, 0.0, min, min, 0.0],      // first half-min flushes before adding min
+        [0.0, 0.0, 0.0, min, min],      // last half-min contributes to a normal sum
+        [0.0, 0.0, 0.0, 0.0, -min],     // negative underflow in the last FMA
+    ];
+    let mut v = [0.0, 0.0, 0.0, 0.0, -tiny];
+    let mut r = [0; 5];
+    let spikes = lif_step_weighted_oracle(
+        &mut v,
+        weights.as_flattened(),
+        &inputs,
+        &mut r,
+        inputs.len(),
+    );
+    assert_eq!(spikes, [0; 5]);
+    assert_eq!(r, [0; 5]);
+    assert_eq!(
+        v.map(f32::to_bits),
+        [0.0, 0.0, min, 1.5 * min, -0.0].map(f32::to_bits)
+    );
+}
+
+#[test]
+fn lif_step_weighted_rounds_at_full_precision_before_flushing() {
+    let min = f32::MIN_POSITIVE;
+    // min - min * 2^-25 is exactly halfway between min and its predecessor
+    // with a 24-bit significand. The tie rounds to min. Subtracting even
+    // slightly more produces a result that the device flushes.
+    let input = [1.0, 2.0_f32.powi(-25)];
+    let weights = [
+        [min, -min],
+        [min, -min.next_up()],
+        [-min, min],
+        [-min, min.next_up()],
+    ];
+    let mut v = [0.0, 0.0, -0.0, -0.0];
+    let mut r = [0; 4];
+    let spikes =
+        lif_step_weighted_oracle(&mut v, weights.as_flattened(), &input, &mut r, input.len());
+    assert_eq!(spikes, [0; 4]);
+    assert_eq!(r, [0; 4]);
+    assert_eq!(
+        v.map(f32::to_bits),
+        [min, 0.0, -min, -0.0].map(f32::to_bits)
+    );
+}
+
+#[test]
+fn lif_step_nonfinite_results_follow_the_threshold_rule() {
+    let mut v = [0.0, 0.0, 0.0, f32::NAN];
+    let mut r = [0, 0, 0, 1];
+    let currents = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+    let spikes = lif_step_oracle(&mut v, &currents, &mut r);
+    assert_eq!(spikes, [0, 1, 0, 0]);
+    assert_eq!(r, [0, 2, 0, 0]);
+    assert!(v[0].is_nan());
+    assert_eq!(&v[1..], &[0.0, f32::NEG_INFINITY, 0.0]);
+
+    // Flushing a subnormal weight makes the product zero times infinity.
+    let mut v = [0.0];
+    let mut r = [0];
+    let spikes =
+        lif_step_weighted_oracle(&mut v, &[f32::from_bits(1)], &[f32::INFINITY], &mut r, 1);
+    assert!(v[0].is_nan());
+    assert_eq!((spikes, r), (vec![0], [0]));
+}
+
+#[test]
 fn lif_step_oracle_ignores_input_while_refractory() {
     let mut v = [0.0f32];
     let mut r = [0u32];

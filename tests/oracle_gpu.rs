@@ -8,11 +8,11 @@
 use myelin_accelerator::bitpacking::{pack_ternary_matrix, uniform_group_scales};
 use myelin_accelerator::oracle::{
     BOUNDARY_LENS, CASE_SEEDS, CaseRng, TERNARY_ABS_TOL, TERNARY_REL_TOL, assert_exact, assert_f32,
-    fill_sat_scores, pin_poisson_boundary_stimuli, poisson_encode_oracle,
-    satsolver_aux_reduce_best_oracle, satsolver_extract_oracle, ternary_gemm_oracle,
-    ternary_gemv_oracle,
+    fill_sat_scores, lif_step_oracle, lif_step_weighted_oracle, pin_poisson_boundary_stimuli,
+    poisson_encode_oracle, satsolver_aux_reduce_best_oracle, satsolver_extract_oracle,
+    ternary_gemm_oracle, ternary_gemv_oracle,
 };
-use myelin_accelerator::{GpuAccelerator, GpuBuffer};
+use myelin_accelerator::{GpuAccelerator, GpuBuffer, LifState, WeightedInput};
 
 fn require_gpu() -> GpuAccelerator {
     let acc = GpuAccelerator::new();
@@ -21,6 +21,112 @@ fn require_gpu() -> GpuAccelerator {
         "GPU not ready for oracle differential tests"
     );
     acc
+}
+
+// ── Default LIF dynamics ───────────────────────────────────────────────────
+
+#[track_caller]
+fn check_lif_tick<const N: usize>(
+    acc: &GpuAccelerator,
+    mut v: [f32; N],
+    input: &[f32],
+    weights: Option<&[f32]>,
+) {
+    let mut r = [0; N];
+    let mut membrane = GpuBuffer::from_slice(&v).unwrap();
+    let mut refractory = GpuBuffer::from_slice(&r).unwrap();
+    let mut spikes = GpuBuffer::from_slice(&[u32::MAX; N]).unwrap();
+    let state = LifState {
+        membrane: &mut membrane,
+        refractory: &mut refractory,
+        spikes_out: &mut spikes,
+    };
+    let device_input = GpuBuffer::from_slice(input).unwrap();
+    let expected_spikes = if let Some(w) = weights {
+        let device_weights = GpuBuffer::from_slice(w).unwrap();
+        acc.lif_step_weighted(
+            state,
+            WeightedInput {
+                weights: &device_weights,
+                input_spikes: &device_input,
+            },
+        )
+        .unwrap();
+        lif_step_weighted_oracle(&mut v, w, input, &mut r, input.len())
+    } else {
+        acc.lif_step(state, &device_input).unwrap();
+        lif_step_oracle(&mut v, input, &mut r)
+    };
+    assert_eq!(spikes.to_vec().unwrap(), expected_spikes);
+    assert_eq!(refractory.to_vec().unwrap(), r);
+    let got = membrane.to_vec().unwrap();
+    assert_eq!(got.len(), v.len());
+    for (i, expected) in v.iter().enumerate() {
+        if expected.is_nan() {
+            assert!(
+                got[i].is_nan(),
+                "expected NaN at neuron {i}, got {}",
+                got[i]
+            );
+        } else {
+            assert_eq!(got[i].to_bits(), expected.to_bits(), "neuron {i}");
+        }
+    }
+}
+
+#[test]
+#[ignore] // requires GPU + driver ≥ 570
+fn lif_ftz_matches_oracle() {
+    let acc = require_gpu();
+    let tiny = f32::from_bits(1);
+    let min = f32::MIN_POSITIVE;
+    let cases = [
+        (tiny, tiny),
+        (-tiny, -tiny),
+        (min, 0.0),
+        (-min, 0.0),
+        (f32::from_bits(0x0096_9696), 0.0),
+        (-f32::from_bits(0x0096_9696), 0.0),
+        (min.next_down(), min),
+        (min, min.next_down()),
+        (min, min),
+        (-0.0, -0.0),
+        (0.0, 1.0_f32.next_down()),
+        (0.0, 1.0),
+        (0.0, f32::INFINITY),
+        (0.0, f32::NEG_INFINITY),
+        (0.0, f32::NAN),
+    ];
+    let v = cases.map(|(v, _)| v);
+    let current = cases.map(|(_, i)| i);
+    check_lif_tick(&acc, v, &current, None);
+
+    let input = [tiny, f32::MAX, 0.5, 1.0, 0.5];
+    let weights = [
+        [f32::MAX, 0.0, 0.0, 0.0, 0.0],
+        [0.0, -tiny, 0.0, 0.0, 0.0],
+        [0.0, 0.0, min, min, 0.0],
+        [0.0, 0.0, 0.0, min, min],
+        [f32::INFINITY, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, -min],
+    ];
+    let v = [0.0, 0.0, 0.0, 0.0, 0.0, -tiny];
+    check_lif_tick(&acc, v, &input, Some(weights.as_flattened()));
+
+    // Check both sides of the rounding boundary at the smallest normal.
+    let input = [1.0, 2.0_f32.powi(-25)];
+    let weights = [
+        [min, -min],
+        [min, -min.next_up()],
+        [-min, min],
+        [-min, min.next_up()],
+    ];
+    check_lif_tick(
+        &acc,
+        [0.0, 0.0, -0.0, -0.0],
+        &input,
+        Some(weights.as_flattened()),
+    );
 }
 
 // ── poisson_encode ──────────────────────────────────────────────────────────

@@ -150,7 +150,7 @@ pub fn gif_step_weighted(neurons: &mut GifNeuronState<'_>, inputs: &GifStepInput
 }
 
 // CUDA fast math flushes both operands and results at each f32 operation.
-fn flush_subnormal(value: f32) -> f32 {
+pub(crate) fn flush_subnormal(value: f32) -> f32 {
     if value.is_subnormal() {
         0.0_f32.copysign(value)
     } else {

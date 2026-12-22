@@ -77,23 +77,67 @@ via LIM-1304.
 | Synfire `pabogdan/ifsynfire:0.1.0` | Optional in #44. Graph and semantics not inspected for v0.2.0 |
 | HF `Krishnav1234/neurocuda-mlp-mnist-snn` | Stretch in #44. Not a v0.2.0 release blocker |
 
+## Default LIF arithmetic (LIM-1463)
+
+The current `lif_step_oracle` and `lif_step_weighted_oracle` accept subnormal
+state and inputs. Sign-preserving flush-to-zero (FTZ) is part of the default
+LIF contract for supported CUDA builds. The published v0.2.0 host oracles
+preserved subnormals.
+
+For each `fma(a, b, c)`, replace every subnormal operand with zero of the
+same sign. Round the fused sum to 24 significant bits (nearest, ties to even).
+If its magnitude is still below the smallest normal `f32`, flush it to signed
+zero. This applies to every weighted partial sum and the final membrane
+update. A tiny product can still contribute to a normal fused sum.
+Refractory neurons skip integration.
+
+At the boundary, let `m = 2^-126`, the smallest positive normal. On the RTX
+5080, `m - m × 2^-25` rounds to `m`, while `m - next_up(m) × 2^-25` flushes
+to zero. Host `f32::mul_add` rounds both to `m` under gradual underflow.
+When the host returns `±m`, the oracle doubles the expression and repeats
+the FMA in the normal range to distinguish these cases.
+
+FTZ leaves infinities and NaNs alone. A membrane result of `+∞` triggers a
+spike and reset. A result of `−∞` or NaN stays in the membrane without a
+spike. A subnormal weight multiplied by infinity therefore produces NaN
+because the weight becomes zero. Tests check NaNs with `is_nan()` because
+their payloads are unspecified and NaNs never compare equal.
+
+### CUDA build and device evidence
+
+Cargo uses [`--use_fast_math`](https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html#use-fast-math-use-fast-math)
+for both PTX and fatbin compilation. The CMake PTX target uses the same
+flag. It enables `--ftz=true`. A custom build that disables FTZ falls outside
+this contract. The CPU oracles implement the rule explicitly regardless of
+whether the `cuda` feature is enabled.
+
+On an RTX 5080 (`sm_120`, driver 621.47), nvcc 13.3.73 emitted PTX 9.3 with
+one [`fma.rn.ftz.f32`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#floating-point-instructions-fma)
+in `lif_step` and 30 in `lif_step_weighted`, including the unrolled dot
+product. Both kernels used `setp.ltu.ftz.f32` for the threshold branch and
+`FFMA.FTZ` in the native code. A control build without `--use_fast_math`
+emitted `fma.rn.f32` in both. Instruction counts can vary by compiler.
+
+On 2026-12-22 the following test passed on that RTX 5080 with both default
+loading and `CUDA_FORCE_PTX_JIT=1`. Both public wrappers matched the CPU
+oracles for spikes, refractory counters and every non-NaN membrane bit,
+including the sign of zero. Expected NaNs were confirmed separately.
+
+```sh
+cargo test --locked --features cuda --test oracle_gpu -- lif_ftz_matches_oracle --ignored --exact
+```
+
 ## Comparison policy
 
 - Spikes and refractory counters: exact, every tick, every neuron.
-- Membrane: **bit-exact** (`f32::to_bits`) every tick. Justification, checked
-  against the sm_120 PTX built with the repository's flags (`--use_fast_math`):
-  - The `lif_step` update compiles to a single `fma.rn.ftz.f32` with the
-    constant `0f3F59999A`, identical to host `0.85f32` (`0x3f59999a`).
-  - `lif_step_weighted` uses `fma.rn.ftz.f32` for the unrolled dot product and
-    for the update.
-  - The threshold test is `setp.ltu.ftz.f32 v, 1.0`.
-  - The host oracle uses `f32::mul_add` (single rounding, round-to-nearest)
-    in the same order.
-
-  The only remaining divergence is flush-to-zero, so every trace asserts that
-  no oracle membrane or current is subnormal. Q8.8 × {0,1} partial sums are
-  multiples of 1/256, and 128 ticks of 0.85 decay cannot reach the subnormal
-  range. A one-ulp change to the oracle decay fails at timestep 1.
+- Membrane: **bit-exact** (`f32::to_bits`) every tick. The host uses
+  `f32::mul_add` with the FTZ rule above in the device's operation order.
+  Both paths use the default decay `0.85f32` (`0x3f59999a`).
+- The original fixture guards still check for subnormal membrane values
+  and Synfire currents. These checks preserve the pinned workload's range.
+  Q8.8 × {0,1} partial sums are multiples of 1/256, and 128 ticks of 0.85
+  decay cannot reach the subnormal range. A one-ulp change to the oracle
+  decay fails at timestep 1.
 - Coverage guards: each GPU run requires at least one spike and at least one
   refractory tick. The Spikenaut run also requires non-zero sub-threshold
   and negative membrane states. Totals must agree with the oracle.
@@ -107,6 +151,7 @@ via LIM-1304.
 |---|---|
 | `src/oracle.rs` | `LIF_*` constants, `lif_step_oracle`, `lif_step_weighted_oracle` |
 | `tests/oracle.rs` | Hand-computed LIF traces (CPU) |
+| `tests/oracle_gpu.rs` | Default LIF FTZ differential test through the public CUDA wrappers |
 | `tests/fixtures/snn/` | Pinned fixtures, `fixture.json` provenance, attribution |
 | `tests/snn_support/mod.rs` | Offline loaders (`include_str!`), stimulus generation, per-tick comparator |
 | `tests/snn_fixtures.rs` | CPU integrity + oracle coverage (ordinary `cargo test`) |

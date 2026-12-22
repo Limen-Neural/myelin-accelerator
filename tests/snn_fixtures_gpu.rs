@@ -13,10 +13,9 @@
 //! is GH #43 / LIM-1461 (v0.3.0). See `docs/SNN_COMPATIBILITY.md`.
 //!
 //! Comparison policy: spikes and refractory counters exact; membrane
-//! bit-exact. The device LIF update is a single `fma.rn.ftz.f32` (verified in
-//! the sm_120 PTX) and the oracle uses `f32::mul_add`, both single-rounded
-//! round-to-nearest. The only host/device divergence under `--use_fast_math`
-//! is flush-to-zero, so every trace asserts that no subnormal occurs.
+//! bit-exact. Both paths apply sign-preserving flush-to-zero at each FMA.
+//! These pinned traces stay in the normal or zero range. The separate
+//! `oracle_gpu` suite exercises subnormal values through the public wrappers.
 //!
 //! GPU setup failures fail the test: there is no CPU fallback.
 
