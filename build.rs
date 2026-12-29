@@ -72,6 +72,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     println!("cargo:rerun-if-env-changed=CUDA_NVCC");
     println!("cargo:rerun-if-env-changed=RUSTC");
+    println!("cargo:rerun-if-env-changed=CARGO");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_FEATURE");
     println!("cargo:rerun-if-env-changed=MYELIN_CUDA_ARCH");
@@ -89,6 +90,9 @@ fn main() {
     println!("cargo:rustc-env=OPT_LEVEL={opt_level}");
     if let Some(version) = rustc_version() {
         println!("cargo:rustc-env=MYELIN_BUILD_RUSTC_VERSION={version}");
+    }
+    if let Some(version) = cargo_version() {
+        println!("cargo:rustc-env=MYELIN_BUILD_CARGO_VERSION={version}");
     }
     let rustflags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     println!("cargo:rustc-env=MYELIN_BUILD_RUSTFLAGS={rustflags}");
@@ -313,6 +317,25 @@ fn rustc_version() -> Option<String> {
         .ok()
         .and_then(|s| s.lines().next().map(|line| line.trim().to_string()))
         .filter(|line| !line.is_empty())
+}
+
+fn cargo_version() -> Option<String> {
+    let cargo = env::var_os("CARGO")?;
+    let output = Command::new(cargo).arg("--version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = std::str::from_utf8(&output.stdout).ok()?;
+    let version = stdout
+        .strip_prefix("cargo ")?
+        .split_ascii_whitespace()
+        .next()?;
+    // Keep the release token and exclude paths or other command output.
+    let valid = version.as_bytes().first()?.is_ascii_digit()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'));
+    valid.then(|| version.to_owned())
 }
 
 fn compute_capability_from_arch(arch: &str) -> Option<(u32, u32)> {

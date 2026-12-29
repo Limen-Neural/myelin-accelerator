@@ -7,12 +7,13 @@
 
 use myelin_accelerator::bench::{
     BenchmarkManifest, MANIFEST_SCHEMA_VERSION, RedactionContext, RegressionBudget,
-    RegressionClass, SampleSource, canonicalize_json_value, classify, compare_one,
-    comparison_report, parse_enforce_flag,
+    RegressionClass, SampleSource, canonicalize_json_value, capture_toolchain, classify,
+    compare_one, comparison_report, parse_enforce_flag,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -48,6 +49,9 @@ fn sanitized_manifest_is_parseable_with_null_device_fields() {
     assert!(!manifest.cases.is_empty());
 
     let value: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    assert!(value["toolchain"].get("cargo").is_none());
+    assert_eq!(manifest.toolchain.cargo, None);
     let dumped = serde_json::to_string(&value).unwrap();
     assert!(
         !dumped.contains("/home/"),
@@ -57,6 +61,39 @@ fn sanitized_manifest_is_parseable_with_null_device_fields() {
         !dumped.to_ascii_lowercase().contains("alice"),
         "sanitized fixture must not contain a local username"
     );
+}
+
+#[test]
+fn build_cargo_version_round_trips_without_executable_path() {
+    // This test also runs with CARGO set to a nonexistent executable before
+    // building, which exercises the missing field through the same entry point.
+    let expected = match Command::new(env!("CARGO")).arg("--version").output() {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8(output.stdout).expect("Cargo version is UTF-8");
+            let mut words = stdout.split_whitespace();
+            assert_eq!(words.next(), Some("cargo"));
+            Some(words.next().expect("Cargo release version").to_owned())
+        }
+        Ok(_) => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => panic!("could not query Cargo version: {err}"),
+    };
+
+    let raw = std::fs::read_to_string(fixture("manifest.sanitized.json")).unwrap();
+    let mut manifest: BenchmarkManifest = serde_json::from_str(&raw).unwrap();
+    manifest.toolchain = capture_toolchain();
+    assert_eq!(manifest.toolchain.cargo, expected);
+
+    let value = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(
+        value["toolchain"].get("cargo").map(Value::as_str),
+        expected.as_deref().map(Some)
+    );
+    if let Some(version) = expected.as_deref() {
+        assert!(!version.contains(['/', '\\', ':']));
+    }
+    let decoded: BenchmarkManifest = serde_json::from_value(value).unwrap();
+    assert_eq!(decoded, manifest);
 }
 
 #[test]

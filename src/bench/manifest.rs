@@ -52,10 +52,13 @@ pub struct GitProvenance {
     pub dirty: Option<bool>,
 }
 
-/// Compiler / CUDA toolkit identity (versions only, never absolute paths).
+/// Compiler, Cargo and CUDA toolkit provenance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolchainInfo {
     pub rustc: Option<String>,
+    /// Release version reported by the build-time Cargo executable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cargo: Option<String>,
     pub nvcc: Option<String>,
     #[serde(default)]
     pub rustflags: Vec<String>,
@@ -227,7 +230,7 @@ pub fn capture_git() -> GitProvenance {
     GitProvenance { commit, dirty }
 }
 
-/// rustc / nvcc versions and host identity. Paths are never stored.
+/// Tool versions and host identity, without executable paths.
 pub fn capture_toolchain() -> ToolchainInfo {
     let mut target_features = option_env!("MYELIN_BUILD_TARGET_FEATURES")
         .unwrap_or_default()
@@ -239,6 +242,7 @@ pub fn capture_toolchain() -> ToolchainInfo {
     target_features.sort();
     ToolchainInfo {
         rustc: option_env!("MYELIN_BUILD_RUSTC_VERSION").map(str::to_string),
+        cargo: option_env!("MYELIN_BUILD_CARGO_VERSION").map(str::to_string),
         nvcc: option_env!("MYELIN_BUILD_NVCC_VERSION").map(str::to_string),
         rustflags: option_env!("MYELIN_BUILD_RUSTFLAGS")
             .unwrap_or_default()
@@ -823,6 +827,7 @@ mod tests {
             features: vec![],
             toolchain: ToolchainInfo {
                 rustc: None,
+                cargo: None,
                 nvcc: None,
                 rustflags: vec![],
                 target_features: vec![],
